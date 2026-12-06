@@ -1,0 +1,135 @@
+# name: test/sql/serialization/plan_serialization.test
+# description: Plans over metastore tables serialize: a scan is written as its table and the files it reads, and is read back from the plan
+# group: [serialization]
+
+require hive_metastore
+
+require-env HMS_TEST_AVAILABLE
+
+require httpfs
+
+require parquet
+
+require json
+
+statement ok
+CREATE OR REPLACE SECRET s3 (TYPE S3, PROVIDER config, KEY_ID 'minioadmin', SECRET 'minioadmin', ENDPOINT 'localhost:9000', REGION 'us-east-1', URL_STYLE 'path', USE_SSL false);
+
+statement ok
+ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore);
+
+statement ok
+CREATE TABLE plans AS
+SELECT 'customers' AS name, json_serialize_plan('SELECT * FROM hms.sample_db.customers') AS plan
+UNION ALL SELECT 'orders', json_serialize_plan('SELECT * FROM hms.sample_db.orders')
+UNION ALL SELECT 'reviews', json_serialize_plan('SELECT * FROM hms.sample_db.reviews')
+UNION ALL SELECT 'reviews_5', json_serialize_plan('SELECT * FROM hms.sample_db.reviews WHERE rating = 5', optimize := true);
+
+query II
+SELECT name, json_extract_string(plan, '$.error') FROM plans ORDER BY name;
+----
+customers	false
+orders	false
+reviews	false
+reviews_5	false
+
+# The function keeps the name duck_lineage reads, and the catalog and schema a deserialized plan looks it up in
+query II
+SELECT name, plan LIKE ('%"name":"hms_scan##hms.sample_db.' || replace(name, '_5', '') || '"%"catalog_name":"hms","schema_name":"sample_db"%') FROM plans ORDER BY name;
+----
+customers	true
+orders	true
+reviews	true
+reviews_5	true
+
+statement ok
+CREATE TABLE scans AS SELECT name, value AS scan FROM plans, json_tree(plan) WHERE key = 'function_data';
+
+# The names a native table scan writes
+query IIII
+SELECT name, scan->>'catalog', scan->>'schema', scan->>'table' FROM scans ORDER BY name;
+----
+customers	hms	sample_db	customers
+orders	hms	sample_db	orders
+reviews	hms	sample_db	reviews
+reviews_5	hms	sample_db	reviews
+
+query II
+SELECT name, json_array_length(scan->'files') > 0 FROM scans ORDER BY name;
+----
+customers	true
+orders	true
+reviews	true
+reviews_5	true
+
+# A filter on the partition column prunes the files; the plan shows what the scan reads
+query I
+SELECT json_array_length(pruned.scan->'files') < json_array_length(full_scan.scan->'files')
+FROM scans pruned, scans full_scan WHERE pruned.name = 'reviews_5' AND full_scan.name = 'reviews';
+----
+true
+
+query I
+SELECT bool_and(file LIKE '%/rating=5/%') FROM (SELECT unnest(from_json(scan->'files', '["VARCHAR"]')) AS file FROM scans WHERE name = 'reviews_5');
+----
+true
+
+# Scans that differ only in the partitions they read are not merged (the common subplan optimizer compares
+# serialized operators, and the filters applied to the file list are gone from the plan)
+query I
+SELECT COUNT(*) FROM (SELECT review_id FROM hms.sample_db.reviews WHERE rating = 1 UNION ALL SELECT review_id FROM hms.sample_db.reviews WHERE rating = 2);
+----
+60
+
+query II
+SELECT (SELECT COUNT(*) FROM hms.sample_db.reviews WHERE rating = 1), (SELECT COUNT(*) FROM hms.sample_db.reviews WHERE rating = 2);
+----
+30	30
+
+# Every plan is serialized and deserialized before it runs, after binding and after optimizing
+statement ok
+PRAGMA verify_serializer;
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.customers;
+----
+100
+
+query I
+SELECT COUNT(DISTINCT country) FROM hms.sample_db.customers;
+----
+8
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.customers a JOIN hms.sample_db.customers b USING (customer_id);
+----
+100
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.orders;
+----
+200
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.reviews WHERE rating = 5;
+----
+30
+
+query I
+SELECT COUNT(*) FROM (SELECT review_id FROM hms.sample_db.reviews WHERE rating = 1 UNION ALL SELECT review_id FROM hms.sample_db.reviews WHERE rating = 2);
+----
+60
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.multi_partition;
+----
+60
+
+statement ok
+PRAGMA disable_verify_serializer;
+
+# The function a deserialized plan finds in the metastore schema only deserializes
+statement error
+SELECT * FROM hms.sample_db."hms_scan##hms.sample_db.customers"('s3://test-bucket/');
+----
+cannot be called

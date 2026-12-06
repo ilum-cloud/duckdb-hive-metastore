@@ -395,6 +395,26 @@ def create_sample_multi_partition_data(spark, num_rows=60):
     return spark.createDataFrame(data, schema)
 
 
+def strip_parquet_extension(spark, location):
+    """Rename the Parquet files under location the way Hive names its own (000000_0), without an extension; Trino
+    writes no extension either. Adds a hidden file that readers must skip."""
+    jvm = spark._jvm
+    root = jvm.org.apache.hadoop.fs.Path(location)
+    fs = root.getFileSystem(spark._jsc.hadoopConfiguration())
+    files = []
+    listing = fs.listFiles(root, True)
+    while listing.hasNext():
+        path = listing.next().getPath()
+        if path.getName().endswith(".parquet"):
+            files.append(path)
+    for index, path in enumerate(files):
+        fs.rename(path, jvm.org.apache.hadoop.fs.Path(path.getParent(), "%06d_0" % index))
+    hidden = fs.create(jvm.org.apache.hadoop.fs.Path(root, ".notes"))
+    hidden.writeBytes("not a data file")
+    hidden.close()
+    return len(files)
+
+
 def main():
     """Main function to seed data into Hive Metastore."""
 
@@ -556,6 +576,21 @@ def main():
     print(f"✓ Created 'multi_partition' table with {multi_partition_df.count()} rows in Parquet format")
     print(f"   Location: s3a://test-bucket/sample_db.db/multi_partition/")
     print("   Partitioned by: year (INTEGER), month (INTEGER), region (VARCHAR)")
+
+    # Parquet tables whose data files have no .parquet extension, as Hive and Trino write them
+    print("\n[12/12] Creating 'customers_hive_files' and 'reviews_hive_files' (Parquet files without an extension)...")
+    hive_files_tables = (("customers_hive_files", customers_df, None), ("reviews_hive_files", reviews_df, "rating"))
+    for table, df, partition in hive_files_tables:
+        path = f"s3a://test-bucket/sample_db.db/{table}/"
+        writer = df.write.mode("overwrite").format("parquet")
+        (writer.partitionBy(partition) if partition else writer).save(path)
+        renamed = strip_parquet_extension(spark, path)
+        spark.sql(f"DROP TABLE IF EXISTS sample_db.{table}")
+        # Spark infers the columns, and the partition columns from the directories
+        spark.sql(f"CREATE TABLE sample_db.{table} USING parquet LOCATION '{path}'")
+        if partition:
+            spark.sql(f"MSCK REPAIR TABLE sample_db.{table}")
+        print(f"✓ Created '{table}' with {spark.table(f'sample_db.{table}').count()} rows, {renamed} files renamed")
 
     # Display summary
     print("\n" + "=" * 80)

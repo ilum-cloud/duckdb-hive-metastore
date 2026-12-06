@@ -1,0 +1,33 @@
+# name: test/sql/iceberg/metadata_location.test
+# description: An Iceberg table is read from the metadata file the metastore points at, without version guessing
+# group: [iceberg]
+
+require hive_metastore
+
+require-env HMS_TEST_AVAILABLE
+
+require-env REMOTE_EXTENSIONS
+
+require parquet
+
+require httpfs
+
+statement ok
+INSTALL iceberg; LOAD iceberg;
+
+statement ok
+CREATE OR REPLACE SECRET s3 (TYPE S3, PROVIDER config, KEY_ID 'minioadmin', SECRET 'minioadmin', ENDPOINT 'localhost:9000', REGION 'us-east-1', URL_STYLE 'path', USE_SSL false);
+
+statement ok
+ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore);
+
+# Spark's Hive catalog writes no version-hint.text, and unsafe_enable_version_guessing stays off
+query I
+SELECT COUNT(*) FROM hms.sample_db.inventory;
+----
+75
+
+query I
+SELECT COUNT(DISTINCT location) FROM hms.sample_db.inventory;
+----
+5

@@ -1,6 +1,9 @@
 #include "storage/hms_schema_entry.hpp"
 #include "storage/hms_table_entry.hpp"
 #include "storage/hms_transaction.hpp"
+#include "storage/hms_scan_serialization.hpp"
+#include "duckdb/catalog/catalog_entry/table_function_catalog_entry.hpp"
+#include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/parser/parsed_data/create_view_info.hpp"
 #include "duckdb/parser/parsed_data/create_index_info.hpp"
 #include "duckdb/planner/parsed_data/bound_create_table_info.hpp"
@@ -148,10 +151,26 @@ void HMSSchemaEntry::DropEntry(ClientContext &context, DropInfo &info) {
 
 optional_ptr<CatalogEntry> HMSSchemaEntry::LookupEntry(CatalogTransaction transaction,
                                                        const EntryLookupInfo &lookup_info) {
+	if (lookup_info.GetCatalogType() == CatalogType::TABLE_FUNCTION_ENTRY &&
+	    HMSScanSerialization::IsScanFunctionName(lookup_info.GetEntryName())) {
+		return ScanFunctionEntry();
+	}
 	if (!CatalogTypeIsSupported(lookup_info.GetCatalogType())) {
 		return nullptr;
 	}
 	return GetCatalogSet(lookup_info.GetCatalogType()).GetEntry(transaction.GetContext(), lookup_info.GetEntryName());
+}
+
+// A deserialized plan names its scans by the function name, in this schema (HMSScanSerialization::Configure); one
+// entry answers for all of them, since its function only deserializes.
+optional_ptr<CatalogEntry> HMSSchemaEntry::ScanFunctionEntry() {
+	lock_guard<mutex> guard(scan_function_lock);
+	if (!scan_function) {
+		CreateTableFunctionInfo info(HMSScanSerialization::Stub());
+		info.internal = true;
+		scan_function = make_uniq<TableFunctionCatalogEntry>(catalog, *this, info);
+	}
+	return scan_function.get();
 }
 
 HMSCatalogSet &HMSSchemaEntry::GetCatalogSet(CatalogType type) {

@@ -1,0 +1,47 @@
+# name: test/sql/parquet/files_without_extension.test
+# description: Parquet tables whose data files have no extension, as Hive and Trino write them
+# group: [parquet]
+
+require hive_metastore
+
+require-env HMS_TEST_AVAILABLE
+
+require httpfs
+
+require parquet
+
+statement ok
+CREATE OR REPLACE SECRET s3 (TYPE S3, PROVIDER config, KEY_ID 'minioadmin', SECRET 'minioadmin', ENDPOINT 'localhost:9000', REGION 'us-east-1', URL_STYLE 'path', USE_SSL false);
+
+statement ok
+ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore);
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.customers_hive_files;
+----
+100
+
+# The same rows as the table written with extensions; the hidden .notes file next to the data is not read
+query I
+SELECT COUNT(*) FROM (SELECT * FROM hms.sample_db.customers EXCEPT SELECT * FROM hms.sample_db.customers_hive_files);
+----
+0
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.reviews_hive_files;
+----
+150
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.reviews_hive_files WHERE rating = 5;
+----
+30
+
+query II
+SELECT rating, COUNT(*) FROM hms.sample_db.reviews_hive_files GROUP BY rating ORDER BY rating;
+----
+1	30
+2	30
+3	30
+4	30
+5	30

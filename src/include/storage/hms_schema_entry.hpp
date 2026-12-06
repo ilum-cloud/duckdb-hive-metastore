@@ -11,6 +11,7 @@
 #include "hms_api.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "storage/hms_table_set.hpp"
+#include "duckdb/common/mutex.hpp"
 
 namespace duckdb {
 class HMSTransaction;
@@ -45,9 +46,12 @@ public:
 
 private:
 	HMSCatalogSet &GetCatalogSet(CatalogType type);
+	optional_ptr<CatalogEntry> ScanFunctionEntry();
 
 private:
 	HMSTableSet tables;
+	mutex scan_function_lock;
+	unique_ptr<CatalogEntry> scan_function;
 };
 
 } // namespace duckdb
