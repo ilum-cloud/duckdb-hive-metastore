@@ -7,6 +7,7 @@ namespace duckdb {
 namespace hms {
 
 namespace {
+constexpr const char *ICEBERG_METADATA_LOCATION = "metadata_location";
 struct SchemeRewrite {
 	const char *from;
 	const char *to;
@@ -95,6 +96,15 @@ NormalizedPathResult PathUtils::NormalizeScanPath(const string &storage_path, co
 		}
 	}
 
+	// An Iceberg table's current snapshot is the metadata file the metastore points at (Hive catalogs of Spark and
+	// Trino write no version-hint.text): read that one instead of guessing the latest file in the table directory
+	if (format.IsIceberg()) {
+		auto metadata_location = table_data.parameters.find(ICEBERG_METADATA_LOCATION);
+		if (metadata_location != table_data.parameters.end() && !metadata_location->second.empty()) {
+			scan_path = metadata_location->second;
+		}
+	}
+
 	// Handle HTTP to S3 conversion (for MinIO compatibility)
 	if (StringUtil::StartsWith(scan_path, url::HTTP)) {
 		constexpr size_t HTTP_PREFIX_LEN = 7;
@@ -153,12 +163,11 @@ string PathUtils::BuildGlobPattern(const string &path, const FormatDetectionResu
 	}
 
 	string glob;
-	if (format.IsParquet()) {
-		// For partitioned tables, use recursive glob
-		glob = is_partitioned ? "/**/*.parquet" : "/*.parquet";
-	} else if (format.IsAvro()) {
-		// For partitioned tables, use recursive glob
-		glob = is_partitioned ? "/**/*.avro" : "/*.avro";
+	if (format.IsParquet() || format.IsAvro()) {
+		// Every file Hive does not consider hidden (names starting with `_` or `.`, such as `_SUCCESS` and `.crc`
+		// files), as Hive, Spark and Trino read a table: Hive and Trino write data files without an extension
+		// (`000000_0`, `20261205_..._<uuid>`). For partitioned tables, use recursive glob
+		glob = is_partitioned ? "/**/[!_.]*" : "/[!_.]*";
 	} else {
 		// For CSV/Text, use * to match any file
 		// Exclude files starting with _ (like _SUCCESS)

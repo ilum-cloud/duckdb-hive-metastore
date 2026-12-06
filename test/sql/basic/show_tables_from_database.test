@@ -25,11 +25,13 @@ query T
 SHOW TABLES FROM hms.sample_db;
 ----
 customers
+customers_hive_files
 decimal_partitioned
 inventory
 multi_partition
 orders
 products
 reviews
+reviews_hive_files
 shipments
 type_test

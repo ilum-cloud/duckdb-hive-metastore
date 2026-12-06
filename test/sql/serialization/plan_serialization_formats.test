@@ -1,0 +1,73 @@
+# name: test/sql/serialization/plan_serialization_formats.test
+# description: Plans over Delta, Iceberg and Avro tables of the metastore serialize, and are read back from the plan
+# group: [serialization]
+
+require hive_metastore
+
+require-env HMS_TEST_AVAILABLE
+
+require-env REMOTE_EXTENSIONS
+
+require httpfs
+
+require parquet
+
+require json
+
+statement ok
+INSTALL delta; LOAD delta;
+
+# iceberg loads avro when it starts and cannot install it on its own here
+statement ok
+FORCE INSTALL avro; LOAD avro;
+
+statement ok
+INSTALL iceberg; LOAD iceberg;
+
+statement ok
+CREATE OR REPLACE SECRET s3 (TYPE S3, PROVIDER config, KEY_ID 'minioadmin', SECRET 'minioadmin', ENDPOINT 'localhost:9000', REGION 'us-east-1', URL_STYLE 'path', USE_SSL false);
+
+statement ok
+ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore);
+
+# Delta's and Iceberg's own scans cannot be serialized; the metastore scan of their tables can
+statement ok
+CREATE TABLE plans AS
+SELECT 'inventory' AS name, json_serialize_plan('SELECT * FROM hms.sample_db.inventory') AS plan
+UNION ALL SELECT 'products', json_serialize_plan('SELECT * FROM hms.sample_db.products')
+UNION ALL SELECT 'shipments', json_serialize_plan('SELECT * FROM hms.sample_db.shipments');
+
+query II
+SELECT name, json_extract_string(plan, '$.error') FROM plans ORDER BY name;
+----
+inventory	false
+products	false
+shipments	false
+
+query IIII
+SELECT name, value->>'catalog', value->>'table', json_array_length(value->'files') > 0 FROM plans, json_tree(plan) WHERE key = 'function_data' ORDER BY name;
+----
+inventory	hms	inventory	true
+products	hms	products	true
+shipments	hms	shipments	true
+
+statement ok
+PRAGMA verify_serializer;
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.products;
+----
+50
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.inventory;
+----
+75
+
+query I
+SELECT COUNT(*) FROM hms.sample_db.shipments;
+----
+80
+
+statement ok
+PRAGMA disable_verify_serializer;
