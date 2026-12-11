@@ -18,7 +18,7 @@ HMSTableSet::HMSTableSet(HMSSchemaEntry &schema) : HMSCatalogSet(schema.ParentCa
 }
 
 HMSLoadResult HMSTableSet::LoadEntry(ClientContext &context, const string &name, optional_ptr<CatalogEntry> cached) {
-	auto table = HMSAPI::GetTable(context, schema.name, name, GetHMSCatalog().endpoint);
+	auto table = HMSAPI::GetTable(context, HMSName(schema.name), name, GetHMSCatalog().endpoint);
 	if (!table) {
 		return HMSLoadResult::Missing();
 	}
@@ -26,7 +26,7 @@ HMSLoadResult HMSTableSet::LoadEntry(ClientContext &context, const string &name,
 }
 
 vector<string> HMSTableSet::ListEntryNames(ClientContext &context) {
-	return HMSAPI::GetTableNames(context, schema.name, GetHMSCatalog().endpoint);
+	return HMSAPI::GetTableNames(context, HMSName(schema.name), GetHMSCatalog().endpoint);
 }
 
 void HMSTableSet::LoadEntries(ClientContext &context, const vector<pair<string, optional_ptr<CatalogEntry>>> &requests,
@@ -37,13 +37,13 @@ void HMSTableSet::LoadEntries(ClientContext &context, const vector<pair<string, 
 		names.push_back(request.first);
 		cached_entries[request.first] = request.second;
 	}
-	auto tables = HMSAPI::GetTables(context, schema.name, names, GetHMSCatalog().endpoint);
+	auto tables = HMSAPI::GetTables(context, HMSName(schema.name), names, GetHMSCatalog().endpoint);
 	for (auto &table : tables) {
-		if (context.interrupted) {
+		if (HMSInterrupted(context)) {
 			throw InterruptException();
 		}
 		auto cached = cached_entries.find(table.name);
-		if (cached == cached_entries.end() || !StringUtil::CIEquals(table.db_name, schema.name)) {
+		if (cached == cached_entries.end() || !StringUtil::CIEquals(table.db_name, HMSName(schema.name))) {
 			// Not requested, or returned for another database
 			continue;
 		}
@@ -131,19 +131,20 @@ optional_ptr<CatalogEntry> HMSTableSet::CreateTable(ClientContext &context, Boun
 
 	// Register the table as the metastore stored it, rather than with the user-declared columns, so subsequent
 	// queries see exactly what a re-attach would resolve
-	auto table = HMSAPI::GetTable(context, schema.name, base.table, hms_catalog.endpoint);
+	auto table = HMSAPI::GetTable(context, HMSName(schema.name), HMSName(HMSTableName(base)), hms_catalog.endpoint);
 	if (!table) {
-		throw IOException("Failed to fetch table info after creating table '%s'", base.table);
+		throw IOException("Failed to fetch table info after creating table '%s'", HMSName(HMSTableName(base)));
 	}
 	return PutEntry(context, HMSTableEntry::Build(context, catalog, schema, std::move(*table)));
 }
 
 void HMSTableSet::DropEntry(ClientContext &context, DropInfo &info) {
-	bool dropped = HMSAPI::DropTable(context, schema.name, info.name, GetHMSCatalog().endpoint);
+	const auto &name = HMSName(HMSDropName(info));
+	bool dropped = HMSAPI::DropTable(context, HMSName(schema.name), name, GetHMSCatalog().endpoint);
 	// The table is gone from the metastore either way (e.g. dropped by another process after it was cached)
-	EvictEntry(context, info.name);
+	EvictEntry(context, name);
 	if (!dropped && info.if_not_found != OnEntryNotFound::RETURN_NULL) {
-		throw CatalogException("Table '%s.%s' does not exist", schema.name, info.name);
+		throw CatalogException("Table '%s.%s' does not exist", HMSName(schema.name), name);
 	}
 }
 

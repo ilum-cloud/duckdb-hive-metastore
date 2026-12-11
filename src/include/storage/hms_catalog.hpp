@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "hms_duckdb_compat.hpp"
+
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/function/table_function.hpp"
 #include "duckdb/common/atomic.hpp"
@@ -79,7 +81,7 @@ public:
 	                                            unique_ptr<LogicalOperator> plan) override;
 
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;
-	string GetDefaultSchema() const override;
+	HMSDefaultSchema GetDefaultSchema() const override;
 
 	//! Whether or not this is an in-memory UC database
 	bool InMemory() override;

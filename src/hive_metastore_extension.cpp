@@ -65,7 +65,7 @@ static unique_ptr<Catalog> HMSCatalogAttach(optional_ptr<StorageExtensionInfo> s
 		} else if (lower_name == "dynamic_partition_pruning") {
 			Value enabled;
 			string error;
-			if (!entry.second.DefaultTryCastAs(LogicalType::BOOLEAN, enabled, &error) || enabled.IsNull()) {
+			if (!HMSTryCast(entry.second, LogicalType::BOOLEAN, enabled, &error) || enabled.IsNull()) {
 				throw BinderException("DYNAMIC_PARTITION_PRUNING must be true or false, got: %s",
 				                      entry.second.ToString());
 			}

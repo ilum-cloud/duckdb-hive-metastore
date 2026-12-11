@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include "hms_duckdb_compat.hpp"
 #include "storage/hms_partition_options.hpp"
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -32,11 +33,11 @@ enum class PartitionFilterResult : uint8_t {
 
 //! Evaluates a filter with the partition columns replaced by the values given (scan column index -> value)
 PartitionFilterResult EvaluatePartitionFilter(ClientContext &context, const Expression &filter,
-                                              const unordered_map<column_t, Value> &values, idx_t table_index);
+                                              const unordered_map<column_t, Value> &values, HMSTableIndex table_index);
 
 //! Whether the filter references columns of this scan and all of them are partition columns
 bool ReferencesOnlyPartitionColumns(const Expression &filter, const unordered_map<column_t, idx_t> &partition_columns,
-                                    idx_t table_index);
+                                    HMSTableIndex table_index);
 
 //! A metastore filter (the argument of get_partitions_by_filter) for some of a scan's filters
 struct HMSFilterTranslation {
@@ -57,7 +58,7 @@ struct HMSFilterTranslation {
 //! are left out.
 HMSFilterTranslation TranslatePartitionFilters(const vector<unique_ptr<Expression>> &filters,
                                                const unordered_map<column_t, idx_t> &partition_columns,
-                                               idx_t table_index, const vector<string> &key_names,
+                                               HMSTableIndex table_index, const vector<string> &key_names,
                                                const vector<string> &key_types, HMSPartitionFilterPushdown mode,
                                                const vector<bool> &excluded_keys);
 
