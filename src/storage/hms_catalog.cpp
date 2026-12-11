@@ -51,7 +51,11 @@ optional_ptr<CatalogEntry> HMSCatalog::CreateSchema(CatalogTransaction transacti
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		DropInfo try_drop;
 		try_drop.type = CatalogType::SCHEMA_ENTRY;
+#ifdef HMS_DUCKDB_V2
+		try_drop.SetName(info.SchemaName());
+#else
 		try_drop.name = info.schema;
+#endif
 		try_drop.if_not_found = OnEntryNotFound::RETURN_NULL;
 		try_drop.cascade = false;
 		schemas.DropEntry(transaction.GetContext(), try_drop);
@@ -77,7 +81,7 @@ optional_ptr<SchemaCatalogEntry> HMSCatalog::LookupSchema(CatalogTransaction tra
 			    "specify a DEFAULT_SCHEMA on ATTACH: `ATTACH '..' (TYPE hive_metastore, DEFAULT_SCHEMA 'my_schema')`",
 			    GetName());
 		}
-		return GetSchema(transaction, default_schema, if_not_found);
+		return GetSchema(transaction, HMSIdentifier(default_schema), if_not_found);
 	}
 	auto entry = schemas.GetEntry(transaction.GetContext(), schema_lookup.GetEntryName());
 	if (!entry) {
@@ -97,8 +101,8 @@ string HMSCatalog::GetDBPath() {
 	return internal_name;
 }
 
-string HMSCatalog::GetDefaultSchema() const {
-	return default_schema;
+HMSDefaultSchema HMSCatalog::GetDefaultSchema() const {
+	return HMSIdentifier(default_schema);
 }
 
 DatabaseSize HMSCatalog::GetDatabaseSize(ClientContext &context) {
@@ -180,15 +184,32 @@ ErrorData HMSCatalog::SupportsCreateTable(BoundCreateTableInfo &info) {
 		Value val;
 		auto *expr = opt.second.get();
 		if (expr->GetExpressionType() == ExpressionType::VALUE_CONSTANT) {
+#ifdef HMS_DUCKDB_V2
+			val = expr->Cast<ConstantExpression>().GetLiteral().ToValue();
+#else
 			val = expr->Cast<ConstantExpression>().value;
+#endif
 		} else if (expr->GetExpressionType() == ExpressionType::OPERATOR_CAST) {
 			auto &cast_expr = expr->Cast<CastExpression>();
-			if (!cast_expr.child || cast_expr.child->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
+#ifdef HMS_DUCKDB_V2
+			const auto *child = &cast_expr.Child();
+#else
+			const auto *child = cast_expr.child.get();
+#endif
+			if (!child || child->GetExpressionType() != ExpressionType::VALUE_CONSTANT) {
 				return ErrorData(
 				    ExceptionType::BINDER,
 				    StringUtil::Format("CREATE TABLE option '%s' must be a constant string literal", opt.first));
 			}
-			auto &inner = cast_expr.child->Cast<ConstantExpression>();
+			const auto &inner = child->Cast<ConstantExpression>();
+#ifdef HMS_DUCKDB_V2
+			const auto value = inner.GetLiteral().ToValue();
+			const auto &target = cast_expr.TargetType();
+			auto cast_type = LogicalType(TransformStringToLogicalTypeId(HMSName(target.GetTypeName())));
+#else
+			const auto &value = inner.value;
+			const auto &cast_type = cast_expr.cast_type;
+#endif
 			// Fold the cast where DuckDB has a registered implementation (covers numeric →
 			// numeric, VARCHAR → BOOLEAN for `true`/`t`/`false`/`f` via the postgres grammar,
 			// etc). The stored tag is the post-cast form (e.g. "true"/"false" for BOOLEAN).
@@ -196,10 +217,15 @@ ErrorData HMSCatalog::SupportsCreateTable(BoundCreateTableInfo &info) {
 			// treats tags as opaque strings so storing the raw value is still meaningful.
 			Value casted;
 			string cast_err;
-			if (inner.value.DefaultTryCastAs(cast_expr.cast_type, casted, &cast_err)) {
+#ifdef HMS_DUCKDB_V2
+			if (target.GetChildren().empty() && cast_type.IsComplete() &&
+			    HMSTryCast(value, cast_type, casted, &cast_err)) {
+#else
+			if (HMSTryCast(value, cast_type, casted, &cast_err)) {
+#endif
 				val = std::move(casted);
 			} else {
-				val = inner.value;
+				val = value;
 			}
 		} else {
 			return ErrorData(
@@ -270,9 +296,16 @@ static PhysicalOperator &PlanHMSWrite(ClientContext &context, PhysicalPlanGenera
 	// extension isn't loaded, which is the right user signal.
 	CatalogEntryRetriever entry_retriever {context};
 	auto &system_catalog = Catalog::GetSystemCatalog(context);
+#ifdef HMS_DUCKDB_V2
+	EntryLookupInfo lookup(
+	    CatalogType::COPY_FUNCTION_ENTRY,
+	    QualifiedName(system_catalog.GetName(), Identifier::DefaultSchema(), Identifier(format_name)));
+	auto entry = system_catalog.GetEntry(entry_retriever, lookup, OnEntryNotFound::THROW_EXCEPTION);
+#else
 	auto entry =
 	    system_catalog.GetEntry(entry_retriever, DEFAULT_SCHEMA, {CatalogType::COPY_FUNCTION_ENTRY, format_name},
 	                            OnEntryNotFound::THROW_EXCEPTION);
+#endif
 	auto &copy_function_entry = entry->Cast<CopyFunctionCatalogEntry>();
 	CopyFunction function = copy_function_entry.function;
 	if (!function.copy_to_bind) {
@@ -280,7 +313,7 @@ static PhysicalOperator &PlanHMSWrite(ClientContext &context, PhysicalPlanGenera
 	}
 
 	// Collect column names and types from the table definition (physical columns only).
-	vector<string> column_names;
+	vector<HMSIdentifier> column_names;
 	vector<LogicalType> column_types;
 	auto &columns = hms_table.GetColumns();
 	for (auto &col : columns.Physical()) {
@@ -318,7 +351,9 @@ static PhysicalOperator &PlanHMSWrite(ClientContext &context, PhysicalPlanGenera
 	cast_copy.overwrite_mode = CopyOverwriteMode::COPY_ERROR_ON_CONFLICT;
 	cast_copy.file_extension = function.extension;
 	cast_copy.per_thread_output = false;
+#ifndef HMS_DUCKDB_V2
 	cast_copy.rotate = false;
+#endif
 	cast_copy.return_type = CopyFunctionReturnType::CHANGED_ROWS;
 	cast_copy.partition_output = false;
 	cast_copy.write_partition_columns = false;
@@ -391,7 +426,7 @@ PhysicalOperator &HMSCatalog::PlanCreateTableAs(ClientContext &context, Physical
 	auto transaction = GetCatalogTransaction(context);
 	auto created_entry = CreateTable(transaction, op.schema, *op.info);
 	if (!created_entry) {
-		throw IOException("CREATE TABLE AS: failed to register table '%s' in the Hive Metastore", base.table);
+		throw IOException("CREATE TABLE AS: failed to register table '%s' in the Hive Metastore", HMSTableName(base));
 	}
 	auto &hms_table = created_entry->Cast<HMSTableEntry>();
 	return PlanHMSWrite(context, planner, hms_table, plan, op.types, op.estimated_cardinality);

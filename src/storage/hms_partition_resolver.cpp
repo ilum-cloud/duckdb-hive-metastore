@@ -85,7 +85,7 @@ static Value PartitionValue(const string &raw, const LogicalType &type, const st
 	}
 	Value result;
 	string error;
-	if (!Value(raw).DefaultTryCastAs(type, result, &error)) {
+	if (!HMSTryCast(Value(raw), type, result, &error)) {
 		throw InvalidInputException(
 		    "Partition \"%s\" of table \"%s\": cannot read the value '%s' of partition column \"%s\" as %s",
 		    partition_name, table_name, raw, column, type.ToString());
@@ -436,7 +436,7 @@ static vector<Value> ValuesFromName(const string &name, const HMSPartitionSchema
 		}
 		Value value;
 		string error;
-		if (!Value(raw).DefaultTryCastAs(schema.types[i], value, &error)) {
+		if (!HMSTryCast(Value(raw), schema.types[i], value, &error)) {
 			continue;
 		}
 		values[i] = std::move(value);

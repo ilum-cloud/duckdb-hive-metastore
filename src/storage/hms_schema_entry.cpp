@@ -12,8 +12,6 @@
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/parser/parsed_data/alter_info.hpp"
 #include "duckdb/parser/parsed_data/alter_table_info.hpp"
-#include "duckdb/parser/parsed_expression_iterator.hpp"
-#include "duckdb/parser/expression/columnref_expression.hpp"
 
 namespace duckdb {
 
@@ -26,7 +24,6 @@ HMSSchemaEntry::~HMSSchemaEntry() {
 
 optional_ptr<CatalogEntry> HMSSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
 	auto &base_info = info.Base();
-	auto table_name = base_info.table;
 	if (base_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		throw NotImplementedException("REPLACE ON CONFLICT in CreateTable");
 	}
@@ -35,16 +32,6 @@ optional_ptr<CatalogEntry> HMSSchemaEntry::CreateTable(CatalogTransaction transa
 
 optional_ptr<CatalogEntry> HMSSchemaEntry::CreateFunction(CatalogTransaction transaction, CreateFunctionInfo &info) {
 	throw BinderException("HMS databases do not support creating functions");
-}
-
-void HMSUnqualifyColumnRef(ParsedExpression &expr) {
-	if (expr.type == ExpressionType::COLUMN_REF) {
-		auto &colref = expr.Cast<ColumnRefExpression>();
-		auto name = std::move(colref.column_names.back());
-		colref.column_names = {std::move(name)};
-		return;
-	}
-	ParsedExpressionIterator::EnumerateChildren(expr, HMSUnqualifyColumnRef);
 }
 
 optional_ptr<CatalogEntry> HMSSchemaEntry::CreateIndex(CatalogTransaction transaction, CreateIndexInfo &info,
@@ -63,7 +50,11 @@ optional_ptr<CatalogEntry> HMSSchemaEntry::CreateView(CatalogTransaction transac
 	}
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT ||
 	    info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
+#ifdef HMS_DUCKDB_V2
+		auto current_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());
+#else
 		auto current_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.view_name);
+#endif
 		if (current_entry) {
 			if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 				return current_entry;
@@ -157,11 +148,12 @@ SimilarCatalogEntry HMSSchemaEntry::GetSimilarEntry(CatalogTransaction transacti
 		return result;
 	}
 	auto &hms_catalog = ParentCatalog().Cast<HMSCatalog>();
-	for (auto &table_name : hms_catalog.GetTableNamesForSuggestions(transaction.GetContext(), name)) {
+	for (auto &table_name : hms_catalog.GetTableNamesForSuggestions(transaction.GetContext(), HMSName(name))) {
 		auto score = StringUtil::SimilarityRating(table_name, lookup_info.GetEntryName());
 		if (score > result.score) {
 			result.score = score;
-			result.name = table_name;
+			result.name = HMSIdentifier(table_name);
+			result.schema = this;
 		}
 	}
 	return result;

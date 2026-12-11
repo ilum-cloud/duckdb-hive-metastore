@@ -16,6 +16,31 @@
 
 namespace duckdb {
 
+template <class T>
+static const vector<unique_ptr<Expression>> &Children(const T &expr) {
+#ifdef HMS_DUCKDB_V2
+	return expr.GetChildren();
+#else
+	return expr.children;
+#endif
+}
+
+static const ColumnBinding &Binding(const BoundColumnRefExpression &expr) {
+#ifdef HMS_DUCKDB_V2
+	return expr.Binding();
+#else
+	return expr.binding;
+#endif
+}
+
+static const Value &ConstantValue(const BoundConstantExpression &expr) {
+#ifdef HMS_DUCKDB_V2
+	return expr.GetValue();
+#else
+	return expr.value;
+#endif
+}
+
 unordered_map<column_t, idx_t> PartitionColumnIds(const MultiFilePushdownInfo &info,
                                                   const vector<string> &partition_names) {
 	unordered_map<column_t, idx_t> result;
@@ -25,7 +50,7 @@ unordered_map<column_t, idx_t> PartitionColumnIds(const MultiFilePushdownInfo &i
 			continue;
 		}
 		for (idx_t k = 0; k < partition_names.size(); k++) {
-			if (StringUtil::CIEquals(info.column_names[column_id], partition_names[k])) {
+			if (StringUtil::CIEquals(HMSName(info.column_names[column_id]), partition_names[k])) {
 				result[i] = k;
 				break;
 			}
@@ -37,13 +62,13 @@ unordered_map<column_t, idx_t> PartitionColumnIds(const MultiFilePushdownInfo &i
 // Replaces references to partition columns with the value this partition has for them, so the filter can be folded
 static void ConvertPartitionColumnsToConstants(unique_ptr<Expression> &expr,
                                                const unordered_map<column_t, Value> &partition_values,
-                                               idx_t table_index) {
+                                               HMSTableIndex table_index) {
 	if (expr->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
 		auto &bound_colref = expr->Cast<BoundColumnRefExpression>();
-		if (table_index != bound_colref.binding.table_index) {
+		if (table_index != Binding(bound_colref).table_index) {
 			return;
 		}
-		auto lookup = partition_values.find(bound_colref.binding.column_index);
+		auto lookup = partition_values.find(Binding(bound_colref).column_index);
 		if (lookup != partition_values.end()) {
 			expr = make_uniq<BoundConstantExpression>(lookup->second);
 		}
@@ -55,7 +80,7 @@ static void ConvertPartitionColumnsToConstants(unique_ptr<Expression> &expr,
 }
 
 PartitionFilterResult EvaluatePartitionFilter(ClientContext &context, const Expression &filter,
-                                              const unordered_map<column_t, Value> &values, idx_t table_index) {
+                                              const unordered_map<column_t, Value> &values, HMSTableIndex table_index) {
 	auto filter_copy = filter.Copy();
 	ConvertPartitionColumnsToConstants(filter_copy, values, table_index);
 	Value result;
@@ -67,13 +92,13 @@ PartitionFilterResult EvaluatePartitionFilter(ClientContext &context, const Expr
 }
 
 bool ReferencesOnlyPartitionColumns(const Expression &filter, const unordered_map<column_t, idx_t> &partition_columns,
-                                    idx_t table_index) {
+                                    HMSTableIndex table_index) {
 	bool references_any = false;
 	bool only_partition_columns = true;
 	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(filter, [&](const BoundColumnRefExpression &colref) {
 		references_any = true;
-		if (colref.binding.table_index != table_index ||
-		    partition_columns.find(colref.binding.column_index) == partition_columns.end()) {
+		if (Binding(colref).table_index != table_index ||
+		    partition_columns.find(Binding(colref).column_index) == partition_columns.end()) {
 			only_partition_columns = false;
 		}
 	});
@@ -143,7 +168,7 @@ static bool IsUsableKeyName(const string &name) {
 }
 
 struct HMSFilterTranslator {
-	HMSFilterTranslator(const unordered_map<column_t, idx_t> &partition_columns_p, idx_t table_index_p,
+	HMSFilterTranslator(const unordered_map<column_t, idx_t> &partition_columns_p, HMSTableIndex table_index_p,
 	                    const vector<string> &key_names_p, const vector<string> &key_types,
 	                    HMSPartitionFilterPushdown mode_p, const vector<bool> &excluded_p)
 	    : partition_columns(partition_columns_p), table_index(table_index_p), key_names(key_names_p), mode(mode_p),
@@ -154,7 +179,7 @@ struct HMSFilterTranslator {
 	}
 
 	const unordered_map<column_t, idx_t> &partition_columns;
-	idx_t table_index;
+	HMSTableIndex table_index;
 	const vector<string> &key_names;
 	vector<HMSKeyKind> key_kinds;
 	HMSPartitionFilterPushdown mode;
@@ -170,10 +195,10 @@ struct HMSFilterTranslator {
 			return optional_idx();
 		}
 		auto &colref = expr.Cast<BoundColumnRefExpression>();
-		if (colref.binding.table_index != table_index) {
+		if (Binding(colref).table_index != table_index) {
 			return optional_idx();
 		}
-		auto entry = partition_columns.find(colref.binding.column_index);
+		auto entry = partition_columns.find(Binding(colref).column_index);
 		if (entry == partition_columns.end() || key_kinds[entry->second] == HMSKeyKind::UNSUPPORTED ||
 		    !IsUsableKeyName(key_names[entry->second])) {
 			return optional_idx();
@@ -190,7 +215,7 @@ struct HMSFilterTranslator {
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 			return false;
 		}
-		auto &value = expr.Cast<BoundConstantExpression>().value;
+		auto &value = ConstantValue(expr.Cast<BoundConstantExpression>());
 		if (value.IsNull()) {
 			return false;
 		}
@@ -231,7 +256,11 @@ struct HMSFilterTranslator {
 				return false;
 			}
 			auto date = value.GetValue<date_t>();
+#ifdef HMS_DUCKDB_V2
+			if (!date.IsFinite()) {
+#else
 			if (!Date::IsFinite(date)) {
+#endif
 				return false;
 			}
 			int32_t year, month, day;
@@ -253,14 +282,13 @@ struct HMSFilterTranslator {
 		return key_kinds[key] != HMSKeyKind::STRING || mode == HMSPartitionFilterPushdown::ALL;
 	}
 
-	bool Comparison(const BoundComparisonExpression &comparison, string &result) {
-		auto type = comparison.GetExpressionType();
-		auto key = Key(*comparison.left);
-		const Expression *constant = comparison.right.get();
+	bool Comparison(ExpressionType type, const Expression &left, const Expression &right, string &result) {
+		auto key = Key(left);
+		const Expression *constant = &right;
 		if (!key.IsValid()) {
 			// Written with the constant first: flip the comparison
-			key = Key(*comparison.right);
-			constant = comparison.left.get();
+			key = Key(right);
+			constant = &left;
 			if (!key.IsValid()) {
 				return false;
 			}
@@ -304,39 +332,41 @@ struct HMSFilterTranslator {
 		return true;
 	}
 
-	bool Between(const BoundBetweenExpression &between, string &result) {
-		auto key = Key(*between.input);
+	bool Between(const Expression &input, const Expression &lower_bound, const Expression &upper_bound,
+	             bool lower_inclusive, bool upper_inclusive, string &result) {
+		auto key = Key(input);
 		if (!key.IsValid() || !OrderedComparisons(key.GetIndex())) {
 			return false;
 		}
 		string lower, upper;
-		if (!Literal(*between.lower, key.GetIndex(), lower) || !Literal(*between.upper, key.GetIndex(), upper)) {
+		if (!Literal(lower_bound, key.GetIndex(), lower) || !Literal(upper_bound, key.GetIndex(), upper)) {
 			return false;
 		}
 		literals += 2;
 		used[key.GetIndex()] = true;
 		auto &name = key_names[key.GetIndex()];
-		if (between.lower_inclusive && between.upper_inclusive) {
+		if (lower_inclusive && upper_inclusive) {
 			result = name + " BETWEEN " + lower + " AND " + upper;
 		} else {
-			result = "(" + name + (between.lower_inclusive ? " >= " : " > ") + lower + " AND " + name +
-			         (between.upper_inclusive ? " <= " : " < ") + upper + ")";
+			result = "(" + name + (lower_inclusive ? " >= " : " > ") + lower + " AND " + name +
+			         (upper_inclusive ? " <= " : " < ") + upper + ")";
 		}
 		return true;
 	}
 
 	bool In(const BoundOperatorExpression &op, string &result) {
+		const auto &children = Children(op);
 		auto negated = op.GetExpressionType() == ExpressionType::COMPARE_NOT_IN;
-		if (op.children.size() < 2) {
+		if (children.size() < 2) {
 			return false;
 		}
-		auto key = Key(*op.children[0]);
+		auto key = Key(*children[0]);
 		if (!key.IsValid() || (negated && !OrderedComparisons(key.GetIndex()))) {
 			return false;
 		}
 		auto &name = key_names[key.GetIndex()];
 		auto kind = key_kinds[key.GetIndex()];
-		auto count = op.children.size() - 1;
+		auto count = children.size() - 1;
 		if (literals + count > MAX_FILTER_LITERALS) {
 			// Too many values to send one by one. For keys compared by value, the range they span still selects a
 			// superset; a NOT IN or a string list cannot be widened that way.
@@ -344,11 +374,11 @@ struct HMSFilterTranslator {
 				return false;
 			}
 			Value min, max;
-			for (idx_t i = 1; i < op.children.size(); i++) {
-				if (op.children[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			for (idx_t i = 1; i < children.size(); i++) {
+				if (children[i]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 					return false;
 				}
-				auto &value = op.children[i]->Cast<BoundConstantExpression>().value;
+				auto &value = ConstantValue(children[i]->Cast<BoundConstantExpression>());
 				if (value.IsNull()) {
 					return false;
 				}
@@ -370,9 +400,9 @@ struct HMSFilterTranslator {
 			return true;
 		}
 		string list;
-		for (idx_t i = 1; i < op.children.size(); i++) {
+		for (idx_t i = 1; i < children.size(); i++) {
 			string literal;
-			if (!Literal(*op.children[i], key.GetIndex(), literal)) {
+			if (!Literal(*children[i], key.GetIndex(), literal)) {
 				return false;
 			}
 			list += (i > 1 ? ", " : "") + literal;
@@ -386,7 +416,7 @@ struct HMSFilterTranslator {
 	bool Conjunction(const BoundConjunctionExpression &conjunction, string &result) {
 		auto is_and = conjunction.GetExpressionType() == ExpressionType::CONJUNCTION_AND;
 		vector<string> parts;
-		for (auto &child : conjunction.children) {
+		for (auto &child : Children(conjunction)) {
 			string part;
 			if (Translate(*child, part)) {
 				parts.push_back(std::move(part));
@@ -420,10 +450,33 @@ struct HMSFilterTranslator {
 
 	bool TranslateExpression(const Expression &expr, string &result) {
 		switch (expr.GetExpressionClass()) {
-		case ExpressionClass::BOUND_COMPARISON:
-			return Comparison(expr.Cast<BoundComparisonExpression>(), result);
-		case ExpressionClass::BOUND_BETWEEN:
-			return Between(expr.Cast<BoundBetweenExpression>(), result);
+#ifdef HMS_DUCKDB_V2
+		case ExpressionClass::BOUND_FUNCTION: {
+			const auto &function = expr.Cast<BoundFunctionExpression>();
+			if (BoundComparisonExpression::IsComparison(expr)) {
+				return Comparison(expr.GetExpressionType(), BoundComparisonExpression::Left(function),
+				                  BoundComparisonExpression::Right(function), result);
+			}
+			if (expr.GetExpressionType() == ExpressionType::COMPARE_BETWEEN &&
+			    BoundBetweenExpression::HasValidBindData(function)) {
+				return Between(BoundBetweenExpression::Input(function), BoundBetweenExpression::LowerBound(function),
+				               BoundBetweenExpression::UpperBound(function),
+				               BoundBetweenExpression::LowerInclusive(function),
+				               BoundBetweenExpression::UpperInclusive(function), result);
+			}
+			return false;
+		}
+#else
+		case ExpressionClass::BOUND_COMPARISON: {
+			const auto &comparison = expr.Cast<BoundComparisonExpression>();
+			return Comparison(expr.GetExpressionType(), *comparison.left, *comparison.right, result);
+		}
+		case ExpressionClass::BOUND_BETWEEN: {
+			const auto &between = expr.Cast<BoundBetweenExpression>();
+			return Between(*between.input, *between.lower, *between.upper, between.lower_inclusive,
+			               between.upper_inclusive, result);
+		}
+#endif
 		case ExpressionClass::BOUND_OPERATOR:
 			if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 			    expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN) {
@@ -441,7 +494,7 @@ struct HMSFilterTranslator {
 
 HMSFilterTranslation TranslatePartitionFilters(const vector<unique_ptr<Expression>> &filters,
                                                const unordered_map<column_t, idx_t> &partition_columns,
-                                               idx_t table_index, const vector<string> &key_names,
+                                               HMSTableIndex table_index, const vector<string> &key_names,
                                                const vector<string> &key_types, HMSPartitionFilterPushdown mode,
                                                const vector<bool> &excluded_keys) {
 	HMSFilterTranslation translation;

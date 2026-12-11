@@ -19,7 +19,11 @@ static bool IsInternalTable(const string &catalog, const string &schema) {
 
 unique_ptr<HMSSchemaEntry> HMSSchemaSet::MakeSchemaEntry(const string &name) {
 	CreateSchemaInfo info;
+#ifdef HMS_DUCKDB_V2
+	info.SetSchema(Identifier(name));
+#else
 	info.schema = name;
+#endif
 	info.internal = IsInternalTable(GetHMSCatalog().catalog_name, name);
 	auto schema_entry = make_uniq<HMSSchemaEntry>(catalog, info);
 	HMSAPISchema schema;

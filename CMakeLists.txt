@@ -8,6 +8,10 @@ set(LOADABLE_EXTENSION_NAME ${TARGET_NAME}_loadable_extension)
 
 project(${TARGET_NAME})
 
+if(DUCKDB_MAJOR_VERSION GREATER_EQUAL 2)
+  add_compile_definitions(HMS_DUCKDB_V2)
+endif()
+
 add_subdirectory(src)
 
 build_static_extension(${TARGET_NAME} ${ALL_OBJECT_FILES})

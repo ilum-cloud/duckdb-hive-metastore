@@ -14,16 +14,35 @@ concurrency:
 
 jobs:
   test:
-    name: Run Tests
+    name: Run Tests (DuckDB ${{ matrix.duckdb_version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: &duckdb_versions
+        include:
+          - duckdb_version: v1.5.3
+            ci_tools_version: 4b3b37b0c9de00da54e1765d65abfea3f94617f4
+          - duckdb_version: v2.0.1
+            ci_tools_version: 4adfda74c90727e7f1d82b6bfb7008a8e32dd1ea
     env:
       GEN: ninja
+      DUCKDB_VERSION: ${{ matrix.duckdb_version }}
       TIDY_THREADS: 4
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           submodules: 'true'
+
+      - &select_duckdb
+        name: Select DuckDB and extension CI tools versions
+        env:
+          CI_TOOLS_VERSION: ${{ matrix.ci_tools_version }}
+        run: |
+          git -C duckdb fetch --depth=1 origin "refs/tags/$DUCKDB_VERSION"
+          git -C duckdb checkout --detach FETCH_HEAD
+          git -C extension-ci-tools fetch --depth=1 origin "$CI_TOOLS_VERSION"
+          git -C extension-ci-tools checkout --detach FETCH_HEAD
 
       - name: Install dependencies
         run: |
@@ -69,16 +88,22 @@ jobs:
   #      target, re-verifying counts. This exercises the Spark write path on
   #      every CI run, not just manual debugging.
   spark-verify:
-    name: Spark Cross-Engine Verify
+    name: Spark Cross-Engine Verify (DuckDB ${{ matrix.duckdb_version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: *duckdb_versions
     env:
       GEN: ninja
+      DUCKDB_VERSION: ${{ matrix.duckdb_version }}
       TIDY_THREADS: 4
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0
           submodules: 'true'
+
+      - *select_duckdb
 
       - name: Install dependencies
         run: |
@@ -110,12 +135,25 @@ jobs:
           NINJA_STATUS: '[%f/%t %es] '
 
   duckdb-stable-build:
-    name: Build extension binaries
+    name: Build extension binaries (DuckDB v1.5.3)
     needs: test
-    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v1.5.3
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@4b3b37b0c9de00da54e1765d65abfea3f94617f4
     with:
       duckdb_version: v1.5.3
-      ci_tools_version: v1.5.3
+      ci_tools_version: 4b3b37b0c9de00da54e1765d65abfea3f94617f4
+      exclude_archs: "${{ github.event_name == 'pull_request' && 'wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;linux_arm64;linux_amd64_musl;osx_amd64;windows_amd64;windows_arm64;' || 'wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64;windows_arm64;' }}"
+      vcpkg_commit: 84bab45d415d22042bd0b9081aea57f362da3f35
+      skip_tests: true
+      extension_name: hive_metastore
+      extra_toolchains: "parser_tools"
+
+  duckdb-2-build:
+    name: Build extension binaries (DuckDB v2.0.1)
+    needs: test
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@4adfda74c90727e7f1d82b6bfb7008a8e32dd1ea
+    with:
+      duckdb_version: v2.0.1
+      ci_tools_version: 4adfda74c90727e7f1d82b6bfb7008a8e32dd1ea
       exclude_archs: "${{ github.event_name == 'pull_request' && 'wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;linux_arm64;linux_amd64_musl;osx_amd64;windows_amd64;windows_arm64;' || 'wasm_mvp;wasm_eh;wasm_threads;windows_amd64_mingw;windows_amd64;windows_arm64;' }}"
       vcpkg_commit: 84bab45d415d22042bd0b9081aea57f362da3f35
       skip_tests: true
@@ -127,6 +165,6 @@ jobs:
     uses: ./.github/workflows/_extension_code_quality.yml
     with:
       duckdb_version: v1.5.3
-      ci_tools_version: v1.5.3
+      ci_tools_version: 4b3b37b0c9de00da54e1765d65abfea3f94617f4
       extension_name: hive_metastore
       format_checks: 'format;tidy'

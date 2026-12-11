@@ -595,19 +595,28 @@ INSTALL hive_metastore;
 LOAD hive_metastore;
 ```
 
-## Extension updating
+## Supported DuckDB versions
 
-When cloning this template, the target version of DuckDB should be the latest stable release of DuckDB. However, there
-will inevitably come a time when a new DuckDB is released and the extension repository needs updating. This process goes
-as follows:
+The default submodules target DuckDB **1.5.3**. CI also builds and tests against
+DuckDB **2.0.1**, including the Hive Metastore integration tests and Spark
+cross-engine verification. Load the extension binary built for your exact
+DuckDB version and platform.
 
-- Bump submodules
-  - `./duckdb` should be set to latest tagged release
-  - `./extension-ci-tools` should be set to updated branch corresponding to latest DuckDB release. So if you're building for DuckDB `v1.1.0` there will be a branch in `extension-ci-tools` named `v1.1.0` to which you should check out.
-- Bump versions in `./github/workflows`
-  - `duckdb_version` input in `duckdb-stable-build` job in `MainDistributionPipeline.yml` should be set to latest tagged release
-  - `duckdb_version` input in `duckdb-stable-deploy` job in `MainDistributionPipeline.yml` should be set to latest tagged release
-  - the reusable workflow `duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml` for the `duckdb-stable-build` job should be set to latest tagged release
+To build and run the integration tests locally with DuckDB 2.0.1:
+
+```shell
+git submodule update --init
+git -C duckdb fetch origin tag v2.0.1
+git -C duckdb checkout --detach v2.0.1
+git -C extension-ci-tools fetch origin 4adfda74c90727e7f1d82b6bfb7008a8e32dd1ea
+git -C extension-ci-tools checkout --detach 4adfda74c90727e7f1d82b6bfb7008a8e32dd1ea
+make clean
+DUCKDB_VERSION=v2.0.1 make test-all
+```
+
+Use `git submodule update --init` and `make clean` to return to the default
+1.5.3 build. When updating either version, keep its test matrix entry and
+distribution job on the same DuckDB release and extension CI tools revision.
 
 ### API changes
 

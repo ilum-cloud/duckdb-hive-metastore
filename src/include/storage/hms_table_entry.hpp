@@ -8,6 +8,8 @@
 
 #pragma once
 
+#include "hms_duckdb_compat.hpp"
+
 #include "hms_lineage.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/mutex.hpp"
@@ -82,7 +84,16 @@ public:
 	//! Returns lineage information including storage location, table type, etc.
 	HMSLineageInfo GetLineageInfo() const;
 
+#ifdef HMS_DUCKDB_V2
+	const ColumnList &GetColumns() const override {
+		return columns;
+	}
+#endif
+
 private:
+#ifdef HMS_DUCKDB_V2
+	ColumnList columns;
+#endif
 	mutex partition_cache_lock;
 	shared_ptr<HMSPartitionCache> partition_cache;
 };
