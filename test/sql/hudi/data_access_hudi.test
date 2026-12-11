@@ -1,0 +1,42 @@
+# name: test/sql/hudi/data_access_hudi.test
+# description: Read Hive-synced Hudi Copy-on-Write and Merge-on-Read tables
+# group: [hudi]
+
+require hive_metastore
+
+require-env HMS_HUDI_TEST_AVAILABLE
+
+require httpfs
+
+statement ok
+INSTALL hudi FROM community; LOAD hudi;
+
+statement ok
+ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore);
+
+query IT
+SELECT id, label FROM hms.sample_db.events_cow ORDER BY id;
+----
+1	updated
+3	inserted
+
+query IT
+SELECT id, label FROM hms.sample_db.events_mor_rt ORDER BY id;
+----
+1	updated
+3	inserted
+
+query IT
+SELECT id, label FROM hms.sample_db.events_mor_ro WHERE id = 1;
+----
+1	original
+
+query IT
+SELECT id, label FROM hms.sample_db.events_partitioned WHERE region = 'west';
+----
+1	west event
+
+statement error
+INSERT INTO hms.sample_db.events_cow (id, label, ts) VALUES (10, 'no commit', 4);
+----
+Only non-partitioned Parquet and CSV are currently writable
