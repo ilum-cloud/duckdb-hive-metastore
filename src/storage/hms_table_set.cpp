@@ -59,7 +59,7 @@ HMSLoadResult HMSTableSet::Revalidate(ClientContext &context, HMSAPITable table,
 	bool same_definition =
 	    cached_table && cached_table->table_data && cached_table->table_data->HasSameDefinition(table);
 	auto format = hms::FormatDetector::Detect(table);
-	bool schema_from_files = format.IsParquet() || format.IsDelta() || format.IsIceberg();
+	bool schema_from_files = format.IsParquet() || format.IsDelta() || format.IsIceberg() || format.IsHudi();
 	if (same_definition && !schema_from_files) {
 		// The columns come from the metastore definition, which did not change
 		return HMSLoadResult::KeepCached();

@@ -113,10 +113,10 @@ unique_ptr<HMSTableEntry> HMSTableEntry::Build(ClientContext &context, Catalog &
 		info.SetTableName(Identifier(table_name));
 		auto schema_source = HMSSchemaSource::HMS_COLUMNS;
 
-		// Try to discover dynamic schema for Parquet/Delta/Iceberg tables
+		// Try to discover dynamic schema from the format scanner
 		vector<ColumnDefinition> discovered_columns;
 		if (DiscoverDynamicSchema(context, catalog, schema, table, discovered_columns)) {
-			// Use the discovered schema from Parquet/Delta/Iceberg
+			// Use the discovered schema
 			schema_source = HMSSchemaSource::FILES;
 			for (auto &col : discovered_columns) {
 				info.columns.AddColumn(std::move(col));
@@ -198,9 +198,8 @@ bool HMSTableEntry::HasSameColumns(const HMSTableEntry &other) const {
 }
 
 bool HMSTableEntry::InjectsPartitionColumns(const HMSAPITable &table, const hms::FormatDetectionResult &format) {
-	// Delta and Iceberg keep their own partition metadata and are read by their own extensions
-	return !table.partition_keys.empty() && !format.IsDelta() && !format.IsIceberg() &&
-	       (format.IsParquet() || format.IsCSV() || format.IsAvro());
+	// Table formats with their own snapshot readers supply their partition values.
+	return !table.partition_keys.empty() && (format.IsParquet() || format.IsCSV() || format.IsAvro());
 }
 
 shared_ptr<HMSPartitionCache> HMSTableEntry::GetPartitionCache(ClientContext &context) {
@@ -266,12 +265,19 @@ static string FirstPartitionPath(ClientContext &context, Catalog &catalog, Schem
 	return hms::PathUtils::NormalizeScanPath(partitions[0].location, table_data, format).scan_path;
 }
 
+static void AddHudiScanOptions(const HMSAPITable &table, named_argument_map_t &parameters) {
+	// Hive Sync uses this input format for Copy-on-Write and Merge-on-Read's read-optimized registration.
+	if (table.input_format == hms::storage_format::HUDI_PARQUET_INPUT) {
+		parameters["hudi_option"] = Value("hoodie.read.use.read_optimized.mode=true");
+	}
+}
+
 bool HMSTableEntry::DiscoverDynamicSchema(ClientContext &context, Catalog &catalog, SchemaCatalogEntry &schema,
                                           HMSAPITable &table_data, vector<ColumnDefinition> &columns) {
 	// Detect format
 	auto format_result = hms::FormatDetector::Detect(table_data);
 
-	if (!format_result.IsDelta() && !format_result.IsIceberg() && !format_result.IsParquet()) {
+	if (!format_result.IsDelta() && !format_result.IsIceberg() && !format_result.IsHudi() && !format_result.IsParquet()) {
 		return false; // Not a dynamic schema table
 	}
 
@@ -306,7 +312,11 @@ bool HMSTableEntry::DiscoverDynamicSchema(ClientContext &context, Catalog &catal
 		named_argument_map_t param_map;
 		// Discover the columns the files actually hold. Partition columns are added from the metastore afterwards,
 		// which also keeps the result independent of how the partition directories happen to be named.
-		param_map["hive_partitioning"] = Value::BOOLEAN(false);
+		if (format_result.IsHudi()) {
+			AddHudiScanOptions(table_data, param_map);
+		} else {
+			param_map["hive_partitioning"] = Value::BOOLEAN(false);
+		}
 		vector<LogicalType> return_types;
 		vector<Identifier> names;
 		TableFunctionRef empty_ref;
@@ -396,6 +406,10 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 	// Get the scan function
 	auto catalog_entry = system_schema.GetEntry(data, CatalogType::TABLE_FUNCTION_ENTRY, scan_func_name);
 	if (!catalog_entry) {
+		if (format_result.IsHudi()) {
+			throw InvalidInputException("Querying Hudi tables requires the Hudi extension. "
+			                            "Run INSTALL hudi FROM community and LOAD hudi.");
+		}
 		string extension_name = scan_func_name;
 		// Remove "_scan" suffix for error message
 		auto scan_pos = extension_name.find("_scan");
@@ -432,6 +446,9 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 		// S3 credentials handling would go here.
 	}
 	named_argument_map_t param_map;
+	if (format_result.IsHudi()) {
+		AddHudiScanOptions(*table_data, param_map);
+	}
 
 	// For Iceberg tables, add allow_moved_paths for better path handling
 	if (format_result.IsIceberg()) {
@@ -529,6 +546,18 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 	auto result = scan_function.bind(context, bind_input, return_types, names);
 	// Keep what the bind set on the function: the catalog hands DuckDB a TableFunction, not the bound one
 	static_cast<BaseTableFunction &>(scan_function) = bound_scan_function; // NOLINT(cppcoreguidelines-slicing)
+	if (format_result.IsHudi()) {
+		auto &columns = GetColumns();
+		if (names.size() != columns.LogicalColumnCount() || return_types.size() != names.size()) {
+			throw BinderException("Hudi schema changed while binding Hive Metastore table '%s'", name);
+		}
+		for (idx_t i = 0; i < names.size(); i++) {
+			auto &column = columns.GetColumn(LogicalIndex(i));
+			if (names[i] != column.Name() || return_types[i] != column.Type()) {
+				throw BinderException("Hudi schema changed while binding Hive Metastore table '%s'", name);
+			}
+		}
+	}
 	bind_data = std::move(result);
 
 	// Create a wrapper function with a custom name to preserve HMS table identity

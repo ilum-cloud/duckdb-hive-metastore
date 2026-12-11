@@ -113,8 +113,8 @@ NormalizedPathResult PathUtils::NormalizeScanPath(const string &storage_path, co
 		}
 	}
 
-	// For Delta tables, also check for location/path parameters
-	if (format.IsDelta()) {
+	// Spark data-source tables may record the real location in their properties.
+	if (format.IsDelta() || format.IsHudi()) {
 		string param_path = GetLocationFromParams(table_data.parameters);
 		if (!param_path.empty()) {
 			scan_path = param_path;
@@ -193,8 +193,8 @@ string PathUtils::BuildPartitionFallbackGlobPattern(const string &path) {
 }
 
 string PathUtils::AppendGlobPattern(const string &path, const FormatDetectionResult &format, bool is_partitioned) {
-	// Delta and Iceberg don't need globs
-	if (format.IsDelta() || format.IsIceberg()) {
+	// Snapshot readers take the table root and select their own files.
+	if (format.IsDelta() || format.IsIceberg() || format.IsHudi()) {
 		return path;
 	}
 
