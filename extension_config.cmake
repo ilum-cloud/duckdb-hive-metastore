@@ -7,6 +7,10 @@ duckdb_extension_load(hive_metastore
 )
 if(COMMAND duckdb_extension_statically_link)
     duckdb_extension_statically_link(hive_metastore)
+    # The fixture tests and Spark verification load HTTPFS without installing it.
+    if("httpfs" IN_LIST BUILD_EXTENSIONS)
+        duckdb_extension_statically_link(httpfs)
+    endif()
 endif()
 
 # Any extra extensions that should be built
