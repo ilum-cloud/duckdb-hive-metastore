@@ -124,11 +124,9 @@ void HMSScanGetMetrics(TableFunctionGetMetricsInput &input) {
 	const auto &state = input.global_state->Cast<MultiFileGlobalState>();
 	const auto *files = dynamic_cast<const HMSPartitionFileList *>(&state.file_list);
 	const auto dynamic_selection = files ? files->DynamicSelection() : nullptr;
-	InsertionOrderPreservingMap<string> result;
+	auto result = input.operator_metrics.GetExtraInfo();
 	DescribeSelection(dynamic_selection ? *dynamic_selection : *reader.diagnostics, bool(dynamic_selection), result);
-	for (const auto &entry : result) {
-		input.operator_metrics.AddExtraInfo(entry.first, entry.second);
-	}
+	input.operator_metrics.SetExtraInfo(std::move(result));
 }
 #else
 InsertionOrderPreservingMap<string> HMSScanDynamicToString(TableFunctionDynamicToStringInput &input) {
