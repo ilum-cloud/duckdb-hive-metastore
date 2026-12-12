@@ -47,7 +47,6 @@ struct HMSScanInfo {
 	      column_names(std::move(column_names_p)), column_types(std::move(column_types_p)),
 	      join_filters(join_filters_p) {
 	}
-	virtual ~HMSScanInfo() = default;
 
 	shared_ptr<HMSPartitionCache> cache;
 	shared_ptr<HMSScanDiagnostics> diagnostics;
