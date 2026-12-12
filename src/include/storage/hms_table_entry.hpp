@@ -59,6 +59,9 @@ public:
 	shared_ptr<AttachedDatabase> internal_attached_database;
 
 public:
+	const ColumnList &GetColumns() const override {
+		return columns;
+	}
 	optional_ptr<Catalog> GetInternalCatalog();
 	unique_ptr<BaseStatistics> GetStatistics(ClientContext &context, column_t column_id) override;
 
@@ -83,6 +86,7 @@ public:
 	HMSLineageInfo GetLineageInfo() const;
 
 private:
+	ColumnList columns;
 	mutex partition_cache_lock;
 	shared_ptr<HMSPartitionCache> partition_cache;
 };

@@ -113,7 +113,7 @@ static LogicalType ParseSparkDataType(yyjson_val *type_val) {
 						if (yyjson_is_str(name_val) && child_type_val) {
 							string name = yyjson_get_str(name_val);
 							LogicalType child_type = ParseSparkDataType(child_type_val);
-							children.push_back(make_pair(name, child_type));
+							children.emplace_back(Identifier(name), child_type);
 						}
 					}
 					// Only return struct if we have at least one child
@@ -444,7 +444,7 @@ LogicalType HMSUtils::TypeToLogicalType(ClientContext &context, const string &ty
 					auto child_type_str = part.substr(type_sep + 1);
 					StringUtil::Trim(child_type_str);
 					auto child_type = HMSUtils::TypeToLogicalType(context, child_type_str);
-					children.push_back({child_name, child_type});
+					children.emplace_back(Identifier(child_name), child_type);
 				}
 			}
 
@@ -523,8 +523,8 @@ Apache::Hadoop::Hive::Table HMSUtils::BuildThriftTable(ClientContext &context, H
                                                        const string &warehouse_location) {
 	Apache::Hadoop::Hive::Table table;
 	auto &base = info.Base();
-	table.tableName = base.table;
-	table.dbName = schema.name;
+	table.tableName = base.GetTableName().GetIdentifierName();
+	table.dbName = schema.name.GetIdentifierName();
 
 	// Storage descriptor
 	Apache::Hadoop::Hive::StorageDescriptor sd;
@@ -540,7 +540,7 @@ Apache::Hadoop::Hive::Table HMSUtils::BuildThriftTable(ClientContext &context, H
 	for (auto it = base.columns.Logical().begin(); it != base.columns.Logical().end(); ++it) {
 		auto &col = *it;
 		Apache::Hadoop::Hive::FieldSchema fs;
-		fs.name = col.GetName();
+		fs.name = col.Name().GetIdentifierName();
 		fs.type = HMSUtils::LogicalTypeToHiveType(col.GetType());
 		fs.comment = col.Comment().ToString();
 		sd.cols.push_back(fs);
@@ -598,7 +598,7 @@ Apache::Hadoop::Hive::Table HMSUtils::BuildThriftTable(ClientContext &context, H
 		if (!StringUtil::EndsWith(default_loc, "/")) {
 			default_loc += "/";
 		}
-		default_loc += schema.name + "/" + base.table;
+		default_loc += schema.name.GetIdentifierName() + "/" + base.GetTableName().GetIdentifierName();
 		sd.location = default_loc;
 		table.parameters["location"] = sd.location;
 	} else {

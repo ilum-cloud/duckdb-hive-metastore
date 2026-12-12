@@ -65,6 +65,10 @@ DESCRIBE hms.sample_db.duck_fixture_pushdown;
 statement ok
 DESCRIBE hms.sample_db.duck_fixture_many_parts;
 
+# Listing requests carry their prefix in the query string, which the HTTP log redacts by default
+statement ok
+SET redact_http_logs = false;
+
 statement ok
 CALL enable_logging(level='debug', storage='memory');
 
@@ -141,8 +145,8 @@ SELECT list(p.id ORDER BY p.id) FROM hms.sample_db.duck_fixture_pushdown p JOIN 
 ----
 [2, 7]
 
-# More keys than DuckDB lists (dynamic_or_filter_threshold, 50 by default): the range between the smallest and the
-# largest key selects the partitions
+# More keys than DuckDB lists (dynamic_or_filter_threshold, 50 by default): DuckDB pushes a membership filter on the
+# keys instead, which the metastore cannot evaluate, so the partitions are selected on their names
 statement ok
 CREATE TEMP TABLE odd_keys AS SELECT (2 * range + 1)::INT AS k FROM range(60);
 
@@ -155,12 +159,7 @@ SELECT list(m.id ORDER BY m.id) FROM hms.sample_db.duck_fixture_many_parts m JOI
 [1]
 
 query I
-SELECT count(*) FROM duckdb_logs WHERE message LIKE 'hive_metastore partitions % table=duck_fixture_many_parts % selected=60 % dynamic=1';
-----
-0
-
-query I
-SELECT count(*) FROM duckdb_logs WHERE message LIKE 'hive_metastore partitions % table=duck_fixture_many_parts % selected=119 % dynamic=1';
+SELECT count(*) FROM duckdb_logs WHERE message LIKE 'hive_metastore partitions % table=duck_fixture_many_parts method=partition_names selected=60 % dynamic=1';
 ----
 1
 

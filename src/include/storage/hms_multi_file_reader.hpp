@@ -11,6 +11,7 @@
 #include "storage/hms_partition_resolver.hpp"
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/function/table_function.hpp"
 
 namespace duckdb {
@@ -34,28 +35,49 @@ struct HMSScanDiagnostics {
 //! planning. Never contacts the metastore.
 InsertionOrderPreservingMap<string> HMSScanToString(TableFunctionToStringInput &input);
 //! What EXPLAIN ANALYZE shows once the scan ran: how its partitions were selected in the end, by join filters too
-InsertionOrderPreservingMap<string> HMSScanDynamicToString(TableFunctionDynamicToStringInput &input);
+void HMSScanGetMetrics(TableFunctionGetMetricsInput &input);
 
 //! Carries what the multi-file reader DuckDB creates while binding the scan needs from the table entry: the table's
-//! partition metadata cache, and the entry's columns, which the scan must produce in exactly that order
-struct HMSScanFunctionInfo : public TableFunctionInfo {
-	HMSScanFunctionInfo(shared_ptr<HMSPartitionCache> cache_p, vector<string> column_names_p,
-	                    vector<LogicalType> column_types_p, bool bind_to_table_columns_p)
+//! partition metadata cache, and the entry's columns, which the scan must produce in exactly that order. The scan
+//! function carries it in its function info, see SetHMSScanInfo.
+struct HMSScanInfo {
+	HMSScanInfo(shared_ptr<HMSPartitionCache> cache_p, vector<string> column_names_p,
+	            vector<LogicalType> column_types_p, bool join_filters_p)
 	    : cache(std::move(cache_p)), diagnostics(make_shared_ptr<HMSScanDiagnostics>()),
 	      column_names(std::move(column_names_p)), column_types(std::move(column_types_p)),
-	      bind_to_table_columns(bind_to_table_columns_p) {
+	      join_filters(join_filters_p) {
 	}
+	virtual ~HMSScanInfo() = default;
 
 	shared_ptr<HMSPartitionCache> cache;
 	shared_ptr<HMSScanDiagnostics> diagnostics;
 	vector<string> column_names;
 	vector<LogicalType> column_types;
-	//! Whether the scan binds to these columns and matches files to them by name (files that name their columns),
-	//! rather than binding the format's own way and getting the partition columns appended (CSV)
-	bool bind_to_table_columns;
-	//! The format's own EXPLAIN ANALYZE details, which HMSScanDynamicToString adds to
-	table_function_dynamic_to_string_t base_dynamic_to_string = nullptr;
+	//! Whether join filters may select the partitions when the scan starts. Off for CSV: DuckDB pushes no join
+	//! filters into CSV scans, so that path never ran with them
+	bool join_filters;
+	//! The format's own EXPLAIN ANALYZE metrics, which HMSScanGetMetrics adds to
+	table_function_get_metrics_t base_metrics = nullptr;
 };
+
+//! The function info of a scan whose format keeps none of its own (Parquet)
+struct HMSScanFunctionInfo : public TableFunctionInfo, public HMSScanInfo {
+	explicit HMSScanFunctionInfo(HMSScanInfo info) : HMSScanInfo(std::move(info)) {
+	}
+};
+
+//! The function info of a scan built on DuckDB's multi-file wrapper (CSV, Avro). The wrapper binds the function it
+//! wraps from its own info, so the info stays one: a copy of the wrapper's, with the scan's on top.
+struct HMSWrappedScanFunctionInfo : public TableFunctionMultiFileInfo, public HMSScanInfo {
+	HMSWrappedScanFunctionInfo(const TableFunctionMultiFileInfo &wrapped, HMSScanInfo info)
+	    : TableFunctionMultiFileInfo(wrapped.function, wrapped.settings), HMSScanInfo(std::move(info)) {
+	}
+};
+
+//! Hands a scan function what its multi-file reader needs, keeping the function info its format reads
+void SetHMSScanInfo(TableFunction &function, HMSScanInfo info);
+//! What SetHMSScanInfo handed the function
+HMSScanInfo &GetHMSScanInfo(const BaseTableFunction &function);
 
 //! The files of one partitioned table, one partition at a time. Each partition is globbed at its own location, so
 //! partitions stored outside the table location are read as well, and every file carries its partition's values.
@@ -184,16 +206,16 @@ private:
 class HMSMultiFileReader : public MultiFileReader {
 public:
 	HMSMultiFileReader(shared_ptr<HMSPartitionCache> cache, shared_ptr<HMSScanDiagnostics> diagnostics,
-	                   vector<string> column_names, vector<LogicalType> column_types, bool bind_to_table_columns);
+	                   vector<string> column_names, vector<LogicalType> column_types, bool join_filters);
 
-	static unique_ptr<MultiFileReader> CreateInstance(const TableFunction &table_function);
+	static unique_ptr<MultiFileReader> CreateInstance(const BoundTableFunction &table_function);
 
 	shared_ptr<MultiFileList> CreateFileList(ClientContext &context, const vector<string> &paths,
 	                                         const FileGlobInput &glob_input) override;
-	bool Bind(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types, vector<string> &names,
-	          MultiFileReaderBindData &bind_data) override;
+	bool Bind(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
+	          vector<Identifier> &names, MultiFileReaderBindData &bind_data) override;
 	void BindOptions(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
-	                 vector<string> &names, MultiFileReaderBindData &bind_data) override;
+	                 vector<Identifier> &names, MultiFileReaderBindData &bind_data) override;
 	//! Selects the partitions, or for files under the table location drops those whose key=value path values cannot
 	//! satisfy the filters
 	unique_ptr<MultiFileList> ComplexFilterPushdown(ClientContext &context, MultiFileList &files,
@@ -201,18 +223,20 @@ public:
 	                                                vector<unique_ptr<Expression>> &filters) override;
 	//! When the scan starts: selects the partitions again with the filters a join pushed (hash join keys as an IN
 	//! list or a range), so only the partitions the join can match are listed and read
-	unique_ptr<MultiFileList> DynamicFilterPushdown(ClientContext &context, const MultiFileList &files,
-	                                                const MultiFileOptions &options, const vector<string> &names,
-	                                                const vector<LogicalType> &types,
-	                                                const vector<column_t> &column_ids,
-	                                                TableFilterSet &filters) override;
+	unique_ptr<MultiFileList> DynamicFilterPushdown(const MultiFileList &files,
+	                                                MultiFileDynamicPushdownInfo &pushdown_info) override;
 	void FinalizeBind(MultiFileReaderData &reader_data, const MultiFileOptions &file_options,
 	                  const MultiFileReaderBindData &options, const vector<MultiFileColumnDefinition> &global_columns,
 	                  const vector<ColumnIndex> &global_column_ids, ClientContext &context,
 	                  optional_ptr<MultiFileReaderGlobalState> global_state) override;
 	unique_ptr<MultiFileReader> Copy() const override;
 
+	//! The format's own EXPLAIN ANALYZE metrics
+	table_function_get_metrics_t base_metrics = nullptr;
+
 private:
+	friend void HMSScanGetMetrics(TableFunctionGetMetricsInput &input);
+
 	//! The partition values for one file, in partition key order. A file listed from a partition carries them; for a
 	//! file under the table location they come from its key=value path segments, and a value the path does not carry
 	//! is not present: the column is then read from the file itself.
@@ -227,7 +251,8 @@ private:
 	//! The columns of the table entry, partition columns included, in the entry's order
 	vector<string> column_names;
 	vector<LogicalType> column_types;
-	bool bind_to_table_columns;
+	//! Whether join filters may select the partitions when the scan starts
+	bool join_filters;
 };
 
 } // namespace duckdb

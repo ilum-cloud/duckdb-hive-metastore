@@ -72,7 +72,7 @@ void HMSInFlightLoad::Abort() {
 HMSInFlightLoad::State HMSInFlightLoad::Wait(ClientContext &context) {
 	unique_lock<mutex> guard(lock);
 	while (state == State::RUNNING) {
-		if (context.interrupted) {
+		if (context.IsInterrupted()) {
 			throw InterruptException();
 		}
 		// Wake up regularly to notice interrupts
@@ -125,7 +125,7 @@ optional_ptr<CatalogEntry> HMSCatalogSet::PutEntry(ClientContext &context, uniqu
 	if (!entry) {
 		throw InternalException("HMSCatalogSet::PutEntry called with null entry");
 	}
-	auto name = entry->name;
+	auto name = entry->name.GetIdentifierName();
 	optional_ptr<CatalogEntry> result = entry.get();
 	{
 		lock_guard<mutex> guard(lock);
@@ -159,7 +159,7 @@ void HMSCatalogSet::EvictEntry(ClientContext &context, const string &name) {
 HMSLookupOutcome HMSCatalogSet::Lookup(ClientContext &context, const string &name) {
 	if (!SupportsPointLookup()) {
 		for (auto &entry : List(context)) {
-			if (StringUtil::CIEquals(entry.get().name, name)) {
+			if (StringUtil::CIEquals(entry.get().name.GetIdentifierName(), name)) {
 				HMSLookupOutcome outcome;
 				outcome.entry = &entry.get();
 				return outcome;

@@ -26,7 +26,7 @@ HMSSchemaEntry::~HMSSchemaEntry() {
 
 optional_ptr<CatalogEntry> HMSSchemaEntry::CreateTable(CatalogTransaction transaction, BoundCreateTableInfo &info) {
 	auto &base_info = info.Base();
-	auto table_name = base_info.table;
+	auto table_name = base_info.GetTableName().GetIdentifierName();
 	if (base_info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT) {
 		throw NotImplementedException("REPLACE ON CONFLICT in CreateTable");
 	}
@@ -38,10 +38,10 @@ optional_ptr<CatalogEntry> HMSSchemaEntry::CreateFunction(CatalogTransaction tra
 }
 
 void HMSUnqualifyColumnRef(ParsedExpression &expr) {
-	if (expr.type == ExpressionType::COLUMN_REF) {
+	if (expr.GetExpressionType() == ExpressionType::COLUMN_REF) {
 		auto &colref = expr.Cast<ColumnRefExpression>();
-		auto name = std::move(colref.column_names.back());
-		colref.column_names = {std::move(name)};
+		auto name = std::move(colref.ColumnNamesMutable().back());
+		colref.ColumnNamesMutable() = {std::move(name)};
 		return;
 	}
 	ParsedExpressionIterator::EnumerateChildren(expr, HMSUnqualifyColumnRef);
@@ -63,7 +63,7 @@ optional_ptr<CatalogEntry> HMSSchemaEntry::CreateView(CatalogTransaction transac
 	}
 	if (info.on_conflict == OnCreateConflict::REPLACE_ON_CONFLICT ||
 	    info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
-		auto current_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.view_name);
+		auto current_entry = GetEntry(transaction, CatalogType::VIEW_ENTRY, info.GetViewName());
 		if (current_entry) {
 			if (info.on_conflict == OnCreateConflict::IGNORE_ON_CONFLICT) {
 				return current_entry;
@@ -157,11 +157,12 @@ SimilarCatalogEntry HMSSchemaEntry::GetSimilarEntry(CatalogTransaction transacti
 		return result;
 	}
 	auto &hms_catalog = ParentCatalog().Cast<HMSCatalog>();
-	for (auto &table_name : hms_catalog.GetTableNamesForSuggestions(transaction.GetContext(), name)) {
+	for (auto &table_name :
+	     hms_catalog.GetTableNamesForSuggestions(transaction.GetContext(), name.GetIdentifierName())) {
 		auto score = StringUtil::SimilarityRating(table_name, lookup_info.GetEntryName());
 		if (score > result.score) {
 			result.score = score;
-			result.name = table_name;
+			result.name = Identifier(table_name);
 		}
 	}
 	return result;
