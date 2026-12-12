@@ -39,4 +39,4 @@ SELECT id, label FROM hms.sample_db.events_partitioned WHERE region = 'west';
 statement error
 INSERT INTO hms.sample_db.events_cow (id, label, ts) VALUES (10, 'no commit', 4);
 ----
-Only non-partitioned Parquet and CSV are currently writable
+Writing Hudi tables requires a write-enabled Hudi extension

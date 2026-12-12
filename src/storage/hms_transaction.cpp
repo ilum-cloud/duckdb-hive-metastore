@@ -140,6 +140,27 @@ void HMSTransaction::OverrideEntry(const HMSCatalogSet &set, const string &name,
 void HMSTransaction::ClearSnapshot() {
 	lock_guard<mutex> guard(snapshot_lock);
 	snapshots.clear();
+	hudi_write_bindings.clear();
+}
+
+void HMSTransaction::RecordHudiWriteBinding(const HMSTableEntry &table, HMSHudiWriteBinding binding) {
+	lock_guard<mutex> guard(snapshot_lock);
+	auto existing = hudi_write_bindings.find(&table);
+	if (existing == hudi_write_bindings.end()) {
+		hudi_write_bindings.emplace(&table, std::move(binding));
+	} else if (existing->second.snapshot != binding.snapshot) {
+		// A mutation may only use a single source snapshot for this HMS table.
+		existing->second.snapshot.clear();
+	}
+}
+
+HMSHudiWriteBinding HMSTransaction::GetHudiWriteBinding(const HMSTableEntry &table) {
+	lock_guard<mutex> guard(snapshot_lock);
+	auto binding = hudi_write_bindings.find(&table);
+	if (binding == hudi_write_bindings.end() || binding->second.snapshot.empty()) {
+		throw TransactionException("Hudi UPDATE and DELETE require a known source snapshot; rebind the statement");
+	}
+	return binding->second;
 }
 
 } // namespace duckdb

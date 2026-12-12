@@ -62,3 +62,14 @@ AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin AWS_REGION=us-east
   AWS_VIRTUAL_HOSTED_STYLE_REQUEST=false HMS_HUDI_TEST_AVAILABLE=1 \
   ./build/release/test/unittest 'test/sql/hudi/*'
 ```
+
+To exercise writes, use fresh seed data and pass the paths to both locally built extensions to the test runner. If HTTPFS is already installed, the runner loads it by name. For Silo, set `--s3-endpoint`, `--bucket`, `--key-id` and `--secret` to the test deployment's write credentials. `--hms-uri` defaults to `thrift://localhost:9083`.
+
+```sh
+python3 test/hudi_hms_write.py \
+  --duckdb build/release/duckdb \
+  --hms-extension build/release/extension/hive_metastore/hive_metastore.duckdb_extension \
+  --hudi-extension /path/to/hudi.duckdb_extension
+```
+
+The runner inserts, updates, and deletes through the Hive-synced CoW and MoR realtime names. It checks current and historical snapshots via direct S3 reads and verifies one completed commit per mutation. Empty mutations, oversized inserts, writes to read-only names, and attempts to modify protected Hudi fields are checked against the timeline.

@@ -31,9 +31,9 @@ The following table shows which SQL operations are supported for each table form
 | Feature             | Parquet | Delta Lake              | Iceberg                 | CSV/Text             | Avro | ORC | Hudi |
 | ------------------- | ------- | ----------------------- | ----------------------- | -------------------- | ---- | --- | ---- |
 | **SELECT** (Read)   | ✅      | ✅                      | ✅¹                     | ✅                   | ✅²  | ⚠️³ | ✅ |
-| **INSERT**          | ✅⁴     | ⛔ Extension Limitation | ❌                      | ✅⁴                  | ❌   | ❌  | ❌ |
-| **UPDATE**          | ⛔ Format Limitation | ⛔ Extension Limitation | ⛔ Extension Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ❌ |
-| **DELETE**          | ⛔ Format Limitation | ⛔ Extension Limitation | ⛔ Extension Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ❌ |
+| **INSERT**          | ✅⁴     | ⛔ Extension Limitation | ❌                      | ✅⁴                  | ❌   | ❌  | ⚠️ |
+| **UPDATE**          | ⛔ Format Limitation | ⛔ Extension Limitation | ⛔ Extension Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ⚠️ |
+| **DELETE**          | ⛔ Format Limitation | ⛔ Extension Limitation | ⛔ Extension Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ⛔ Format Limitation | ⚠️ |
 | **CREATE TABLE AS** | ✅⁴     | ❌                      | ❌                      | ✅⁴                  | ❌   | ❌  | ❌ |
 | **CREATE TABLE**    | ✅      | ⛔ Extension Limitation | ❌                      | ✅                   | ✅⁵  | ⚠️³ | ❌ |
 | **COPY TO**         | ❌      | ❌                      | ❌                      | ❌                   | ❌   | ❌  | ❌ |
@@ -139,9 +139,21 @@ ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore);
 SELECT * FROM hms.analytics.events_mor_rt;
 ```
 
-The metastore supplies the Hudi table location. The Hudi extension reads the timeline and determines which files to scan. Hive Sync registrations with the realtime input format include uncompacted log updates and deletes. Registrations with the read-optimized input format read base files. Hudi support is read-only. The community Hudi 0.4.0 reader gets its S3 credentials from the process environment. Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_REGION` before starting DuckDB. Set `AWS_SESSION_TOKEN` when using temporary credentials. DuckDB S3 secrets are ignored by this release.
+The metastore supplies the Hudi table location. The Hudi extension reads the timeline and determines which files to scan. Hive Sync registrations with the realtime input format include uncompacted log updates and deletes. Registrations with the read-optimized input format read base files. The community Hudi 0.4.0 reader gets its S3 credentials from the process environment. Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_REGION` before starting DuckDB. Set `AWS_SESSION_TOKEN` when using temporary credentials. DuckDB S3 secrets are ignored by this release.
 
 For a local S3-compatible service such as MinIO or Silo, also set `AWS_ENDPOINT_URL=http://localhost:9000`, `AWS_ALLOW_HTTP=true`, and `AWS_VIRTUAL_HOSTED_STYLE_REQUEST=false` when the endpoint uses HTTP and path-style addressing.
+
+### Writing to registered Hudi tables
+
+With DuckDB 2.0.1 and a [write-enabled Hudi extension](https://github.com/alitrack/duckdb-hudi/pull/36), use `INSERT`, `UPDATE`, and `DELETE` by HMS name on existing nonpartitioned Hudi tables. For S3-compatible storage, configure a DuckDB S3 secret with write access to the table location.
+
+```sql
+INSERT INTO hms.analytics.events_cow (id, label, ts) VALUES (42, 'new', 100);
+UPDATE hms.analytics.events_mor_rt SET label = 'reviewed' WHERE id = 42;
+DELETE FROM hms.analytics.events_cow WHERE id = 42;
+```
+
+List the data columns in inserts so Hudi can generate its `_hoodie_*` metadata. Each statement with matching rows commits directly to Hudi. Updates and deletes validate the scanned snapshot and fail if another write advances the table before commit. Updates and deletes require Hudi table version 8 or 9, one record key, and populated Hudi metadata fields. Updates preserve record keys, ordering columns, and Hudi metadata. Merge-on-Read mutations use the realtime registration. Hudi writes through HMS require autocommit and inherit the Hudi writer's limits. `RETURNING` is unsupported.
 
 ### Connecting to Hive Metastore
 
