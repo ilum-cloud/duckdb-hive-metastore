@@ -33,6 +33,10 @@ endloop
 statement ok
 ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore, METADATA_CACHE_TTL 3600);
 
+# Listing requests carry their prefix in the query string, which the HTTP log redacts by default
+statement ok
+SET redact_http_logs = false;
+
 statement ok
 CALL enable_logging(level='debug', storage='memory');
 

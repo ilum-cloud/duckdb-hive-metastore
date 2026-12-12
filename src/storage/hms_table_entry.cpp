@@ -1,3 +1,4 @@
+#include "duckdb/logging/logger.hpp"
 #include "storage/hms_catalog.hpp"
 #include "storage/hms_csv_options.hpp"
 #include "storage/hms_multi_file_reader.hpp"
@@ -37,7 +38,7 @@ static void AutoLoadExtensionIfNeeded(ClientContext &context, const hms::FormatD
 }
 
 HMSTableEntry::HMSTableEntry(Catalog &catalog, SchemaCatalogEntry &schema, CreateTableInfo &info)
-    : TableCatalogEntry(catalog, schema, info) {
+    : TableCatalogEntry(catalog, schema, info), columns(std::move(info.columns)) {
 	this->internal = false;
 	// Copy tags from CreateTableInfo to CatalogEntry
 	// This ensures inter-extension communication (e.g., with OpenLineage) works
@@ -79,7 +80,7 @@ static void AppendMetastoreOnlyColumns(ClientContext &context, const HMSAPITable
 		partition_keys.insert(partition_key.name);
 	}
 	for (auto &col : declared) {
-		if (partition_keys.count(col.first) || columns.ColumnExists(col.first)) {
+		if (partition_keys.count(col.first) || columns.ColumnExists(Identifier(col.first))) {
 			continue;
 		}
 		LogicalType type;
@@ -100,7 +101,7 @@ static void AppendMetastoreOnlyColumns(ClientContext &context, const HMSAPITable
 		if (type.id() == LogicalTypeId::SQLNULL) {
 			continue;
 		}
-		columns.AddColumn(ColumnDefinition(col.first, std::move(type)));
+		columns.AddColumn(ColumnDefinition(Identifier(col.first), std::move(type)));
 	}
 }
 
@@ -109,7 +110,7 @@ unique_ptr<HMSTableEntry> HMSTableEntry::Build(ClientContext &context, Catalog &
 	auto table_name = table.name;
 	try {
 		CreateTableInfo info;
-		info.table = table_name;
+		info.SetTableName(Identifier(table_name));
 		auto schema_source = HMSSchemaSource::HMS_COLUMNS;
 
 		// Try to discover dynamic schema for Parquet/Delta/Iceberg tables
@@ -132,13 +133,13 @@ unique_ptr<HMSTableEntry> HMSTableEntry::Build(ClientContext &context, Catalog &
 				for (auto &col : spark_columns) {
 					// col.type is already a DuckDB LogicalType string (e.g. "INTEGER", "STRUCT(...)")
 					auto logical_type = TransformStringToLogicalType(col.type, context);
-					info.columns.AddColumn(ColumnDefinition(col.name, logical_type));
+					info.columns.AddColumn(ColumnDefinition(Identifier(col.name), logical_type));
 				}
 			} else {
 				// Fallback to standard HMS columns
 				for (auto &col : table.columns) {
 					auto logical_type = HMSUtils::TypeToLogicalType(context, col.type);
-					info.columns.AddColumn(ColumnDefinition(col.name, logical_type));
+					info.columns.AddColumn(ColumnDefinition(Identifier(col.name), logical_type));
 				}
 			}
 		}
@@ -148,11 +149,11 @@ unique_ptr<HMSTableEntry> HMSTableEntry::Build(ClientContext &context, Catalog &
 		if (InjectsPartitionColumns(table, hms::FormatDetector::Detect(table))) {
 			for (auto &partition_key : table.partition_keys) {
 				auto partition_type = HMSUtils::TypeToLogicalType(context, partition_key.type);
-				if (info.columns.ColumnExists(partition_key.name)) {
-					auto &existing = info.columns.GetColumnMutable(partition_key.name);
+				if (info.columns.ColumnExists(Identifier(partition_key.name))) {
+					auto &existing = info.columns.GetColumnMutable(Identifier(partition_key.name));
 					existing.SetType(partition_type);
 				} else {
-					info.columns.AddColumn(ColumnDefinition(partition_key.name, partition_type));
+					info.columns.AddColumn(ColumnDefinition(Identifier(partition_key.name), partition_type));
 				}
 			}
 		}
@@ -175,8 +176,8 @@ unique_ptr<HMSTableEntry> HMSTableEntry::Build(ClientContext &context, Catalog &
 		if (error.Type() == ExceptionType::INTERRUPT) {
 			throw;
 		}
-		error.Throw(
-		    StringUtil::Format("Failed to load table \"%s.%s\" from Hive Metastore: ", schema.name, table_name));
+		error.Throw(StringUtil::Format(
+		    "Failed to load table \"%s.%s\" from Hive Metastore: ", schema.name.GetIdentifierName(), table_name));
 	}
 }
 
@@ -208,8 +209,8 @@ shared_ptr<HMSPartitionCache> HMSTableEntry::GetPartitionCache(ClientContext &co
 		return partition_cache;
 	}
 	HMSPartitionSchema partition_schema;
-	partition_schema.database = schema.name;
-	partition_schema.table = name;
+	partition_schema.database = schema.name.GetIdentifierName();
+	partition_schema.table = name.GetIdentifierName();
 	for (auto &partition_key : table_data->partition_keys) {
 		partition_schema.names.push_back(partition_key.name);
 		partition_schema.hms_types.push_back(partition_key.type);
@@ -251,8 +252,8 @@ static string FirstPartitionPath(ClientContext &context, Catalog &catalog, Schem
                                  const HMSAPITable &table_data, const hms::FormatDetectionResult &format) {
 	vector<HMSAPIPartition> partitions;
 	try {
-		partitions =
-		    HMSAPI::GetFirstPartitions(context, schema.name, table_data.name, catalog.Cast<HMSCatalog>().endpoint, 1);
+		partitions = HMSAPI::GetFirstPartitions(context, schema.name.GetIdentifierName(), table_data.name,
+		                                        catalog.Cast<HMSCatalog>().endpoint, 1);
 	} catch (const std::exception &ex) {
 		if (ErrorData(ex).Type() == ExceptionType::INTERRUPT) {
 			throw;
@@ -297,21 +298,23 @@ bool HMSTableEntry::DiscoverDynamicSchema(ClientContext &context, Catalog &catal
 		return false; // Extension not loaded
 	}
 	auto &function_set = catalog_entry->Cast<TableFunctionCatalogEntry>();
-	scan_function = function_set.functions.GetFunctionByArguments(context, {LogicalType::VARCHAR});
+	scan_function = *function_set.functions.GetFunctionByArguments(context, {LogicalType::VARCHAR});
 
 	// Bind the function to discover the schema
 	auto bind_columns = [&](const string &scan_path) {
 		vector<Value> inputs = {Value(scan_path)};
-		named_parameter_map_t param_map;
+		named_argument_map_t param_map;
 		// Discover the columns the files actually hold. Partition columns are added from the metastore afterwards,
 		// which also keeps the result independent of how the partition directories happen to be named.
 		param_map["hive_partitioning"] = Value::BOOLEAN(false);
 		vector<LogicalType> return_types;
-		vector<string> names;
+		vector<Identifier> names;
 		TableFunctionRef empty_ref;
 
-		TableFunctionBindInput bind_input(inputs, param_map, return_types, names, nullptr, nullptr, scan_function,
-		                                  empty_ref);
+		BoundTableFunction bound_scan_function(scan_function);
+		bound_scan_function.SetCallArguments(inputs, param_map);
+		TableFunctionBindInput bind_input(inputs, param_map, return_types, names, scan_function.function_info.get(),
+		                                  nullptr, bound_scan_function, empty_ref);
 
 		auto bind_result = scan_function.bind(context, bind_input, return_types, names);
 
@@ -403,7 +406,7 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 		                            extension_name.c_str());
 	}
 	auto &function_set = catalog_entry->Cast<TableFunctionCatalogEntry>();
-	TableFunction scan_function = function_set.functions.GetFunctionByArguments(context, {LogicalType::VARCHAR});
+	TableFunction scan_function = *function_set.functions.GetFunctionByArguments(context, {LogicalType::VARCHAR});
 
 	// Normalize the scan path
 	auto path_result = hms::PathUtils::NormalizeScanPath(table_data->storage_location, *table_data, format_result);
@@ -428,7 +431,7 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 	if (table_data->storage_location.find("file://") != 0) {
 		// S3 credentials handling would go here.
 	}
-	named_parameter_map_t param_map;
+	named_argument_map_t param_map;
 
 	// For Iceberg tables, add allow_moved_paths for better path handling
 	if (format_result.IsIceberg()) {
@@ -448,23 +451,22 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 		vector<string> column_names;
 		vector<LogicalType> column_types;
 		for (auto &column : GetColumns().Logical()) {
-			column_names.push_back(column.Name());
+			column_names.push_back(column.Name().GetIdentifierName());
 			column_types.push_back(column.Type());
 		}
-		// Parquet and Avro files name their columns, so the scan produces the table's columns and matches each file to
-		// them by name. CSV files do not: the CSV scan takes its columns from the columns parameter set below, which is
-		// built from the same list as the table's, and gets the partition columns appended.
-		auto bind_to_table_columns = !format_result.IsCSV();
-		scan_function.function_info = make_shared_ptr<HMSScanFunctionInfo>(
-		    std::move(partition_cache), std::move(column_names), std::move(column_types), bind_to_table_columns);
+		// The scan produces the table's columns and matches each file to them by name: Parquet and Avro files name
+		// their columns, CSV files get theirs from the columns parameter set below. DuckDB pushes no join filters
+		// into a CSV scan.
+		HMSScanInfo scan_info(std::move(partition_cache), std::move(column_names), std::move(column_types),
+		                      !format_result.IsCSV());
 		scan_function.get_multi_file_reader = HMSMultiFileReader::CreateInstance;
 		if (partitioned) {
 			scan_function.to_string = HMSScanToString;
 			// EXPLAIN ANALYZE adds what the scan finally read, the partitions join filters selected among them
-			scan_function.function_info->Cast<HMSScanFunctionInfo>().base_dynamic_to_string =
-			    scan_function.dynamic_to_string;
-			scan_function.dynamic_to_string = HMSScanDynamicToString;
+			scan_info.base_metrics = scan_function.get_metrics;
+			scan_function.get_metrics = HMSScanGetMetrics;
 		}
+		SetHMSScanInfo(scan_function, std::move(scan_info));
 	}
 
 	// For CSV/Text tables, we must provide the schema to avoid type mismatch crashes
@@ -492,7 +494,7 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 				if (partition_columns.count(col.name)) {
 					continue;
 				}
-				struct_children.push_back(make_pair(col.name, Value(col.type)));
+				struct_children.emplace_back(Identifier(col.name), Value(col.type));
 			}
 		} else {
 			// Fallback to standard HMS columns
@@ -502,7 +504,7 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 				}
 				// Convert HMS type to DuckDB LogicalType string
 				auto duckdb_type = HMSUtils::TypeToLogicalType(context, col.type);
-				struct_children.push_back(make_pair(col.name, Value(duckdb_type.ToString())));
+				struct_children.emplace_back(Identifier(col.name), Value(duckdb_type.ToString()));
 			}
 		}
 		param_map["columns"] = Value::STRUCT(std::move(struct_children));
@@ -516,23 +518,28 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 	}
 
 	vector<LogicalType> return_types;
-	vector<string> names;
+	vector<Identifier> names;
 	TableFunctionRef empty_ref;
 
-	TableFunctionBindInput bind_input(inputs, param_map, return_types, names, nullptr, nullptr, scan_function,
-	                                  empty_ref);
+	BoundTableFunction bound_scan_function(scan_function);
+	bound_scan_function.SetCallArguments(inputs, param_map);
+	TableFunctionBindInput bind_input(inputs, param_map, return_types, names, scan_function.function_info.get(),
+	                                  nullptr, bound_scan_function, empty_ref);
 
 	auto result = scan_function.bind(context, bind_input, return_types, names);
+	// Keep what the bind set on the function: the catalog hands DuckDB a TableFunction, not the bound one
+	static_cast<BaseTableFunction &>(scan_function) = bound_scan_function; // NOLINT(cppcoreguidelines-slicing)
 	bind_data = std::move(result);
 
 	// Create a wrapper function with a custom name to preserve HMS table identity
 	// This allows the OpenLineage optimizer to identify this as an HMS table
 	// The metadata is now read from table entry tags instead of being encoded here
 	TableFunction hms_function = scan_function;
-	string fully_qualified_name = catalog.GetName() + "." + schema.name + "." + name;
+	string fully_qualified_name =
+	    catalog.GetName().GetIdentifierName() + "." + schema.name.GetIdentifierName() + "." + name.GetIdentifierName();
 	// URL encode to safely handle special characters like '##'
 	string encoded_name = StringUtil::URLEncode(fully_qualified_name);
-	hms_function.name = "hms_scan##" + encoded_name;
+	hms_function.SetName(Identifier("hms_scan##" + encoded_name));
 	hms_function.verify_serialization = false; // Custom dynamic function cannot be serialized
 
 	return hms_function;
@@ -558,9 +565,9 @@ HMSLineageInfo HMSTableEntry::GetLineageInfo() const {
 	HMSLineageInfo info;
 
 	// Set basic table information
-	info.catalog_name = catalog.GetName();
-	info.schema_name = schema.name;
-	info.table_name = name;
+	info.catalog_name = catalog.GetName().GetIdentifierName();
+	info.schema_name = schema.name.GetIdentifierName();
+	info.table_name = name.GetIdentifierName();
 	info.fully_qualified_name = info.catalog_name + "." + info.schema_name + "." + info.table_name;
 
 	// Extract HMS-specific metadata if available

@@ -79,7 +79,7 @@ public:
 	                                            unique_ptr<LogicalOperator> plan) override;
 
 	DatabaseSize GetDatabaseSize(ClientContext &context) override;
-	string GetDefaultSchema() const override;
+	optional<Identifier> GetDefaultSchema() const override;
 
 	//! Whether or not this is an in-memory UC database
 	bool InMemory() override;

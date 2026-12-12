@@ -242,6 +242,10 @@ SELECT list(id ORDER BY id) FROM hms_off.sample_db.duck_fixture_pushdown WHERE n
 
 # How the partitions are selected
 
+# Listing requests carry their prefix in the query string, which the HTTP log redacts by default
+statement ok
+SET redact_http_logs = false;
+
 statement ok
 CALL enable_logging(level='debug', storage='memory');
 

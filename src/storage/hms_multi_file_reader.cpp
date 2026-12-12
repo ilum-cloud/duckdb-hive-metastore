@@ -10,6 +10,7 @@
 #include "duckdb/common/types/value.hpp"
 #include "duckdb/function/scalar/string_common.hpp"
 #include "duckdb/logging/logger.hpp"
+#include "duckdb/main/profiler/profiling_node.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -51,8 +52,8 @@ void HMSScanDiagnostics::Record(const HMSPartitionSelection &selection, idx_t se
 
 InsertionOrderPreservingMap<string> HMSScanToString(TableFunctionToStringInput &input) {
 	InsertionOrderPreservingMap<string> result;
-	result["Function"] = StringUtil::Upper(input.table_function.name);
-	auto &info = input.table_function.function_info->Cast<HMSScanFunctionInfo>();
+	result["Function"] = StringUtil::Upper(input.table_function.GetName().GetIdentifierName());
+	auto &info = GetHMSScanInfo(input.table_function);
 	if (info.cache->Mode() == HMSPartitionMode::PATH) {
 		return result;
 	}
@@ -98,25 +99,46 @@ static void DescribeSelection(const HMSScanDiagnostics &selection, bool dynamic,
 	}
 }
 
-InsertionOrderPreservingMap<string> HMSScanDynamicToString(TableFunctionDynamicToStringInput &input) {
-	auto &info = input.table_function.function_info->Cast<HMSScanFunctionInfo>();
-	InsertionOrderPreservingMap<string> result;
-	if (info.base_dynamic_to_string) {
-		result = info.base_dynamic_to_string(input);
+void HMSScanGetMetrics(TableFunctionGetMetricsInput &input) {
+	auto &bind_data = input.bind_data->Cast<MultiFileBindData>();
+	auto &reader = bind_data.multi_file_reader->Cast<HMSMultiFileReader>();
+	if (reader.base_metrics) {
+		reader.base_metrics(input);
 	}
-	if (!input.global_state || info.cache->Mode() == HMSPartitionMode::PATH) {
-		return result;
+	if (!input.global_state || reader.cache->Mode() == HMSPartitionMode::PATH) {
+		return;
 	}
 	// The list the scan read: one made from join filters when the scan started, else the one planned
 	auto &global_state = input.global_state->Cast<MultiFileGlobalState>();
 	auto files = dynamic_cast<const HMSPartitionFileList *>(&global_state.file_list);
 	auto dynamic_selection = files ? files->DynamicSelection() : nullptr;
+	auto result = input.operator_metrics.GetExtraInfo();
 	if (dynamic_selection) {
 		DescribeSelection(*dynamic_selection, true, result);
 	} else {
-		DescribeSelection(*info.diagnostics, false, result);
+		DescribeSelection(*reader.diagnostics, false, result);
 	}
-	return result;
+	input.operator_metrics.SetExtraInfo(std::move(result));
+}
+
+void SetHMSScanInfo(TableFunction &function, HMSScanInfo info) {
+	auto wrapped = dynamic_cast<const TableFunctionMultiFileInfo *>(function.function_info.get());
+	if (wrapped) {
+		function.function_info = make_shared_ptr<HMSWrappedScanFunctionInfo>(*wrapped, std::move(info));
+	} else if (!function.function_info) {
+		function.function_info = make_shared_ptr<HMSScanFunctionInfo>(std::move(info));
+	} else {
+		throw NotImplementedException(
+		    "The scan function %s keeps a function info the Hive Metastore scan cannot extend", function.GetName());
+	}
+}
+
+HMSScanInfo &GetHMSScanInfo(const BaseTableFunction &function) {
+	auto info = dynamic_cast<HMSScanInfo *>(function.function_info.get());
+	if (!info) {
+		throw InternalException("HMSMultiFileReader: the scan function carries no partition metadata");
+	}
+	return *info;
 }
 
 static void LogSelection(ClientContext &context, const HMSPartitionSchema &schema,
@@ -403,7 +425,7 @@ void HMSPartitionFileList::PrefetchFrom(idx_t position) const {
 	// List the partitions not listed together with the table location several at once, so a wide selection does not
 	// pay one request after another. The scan's other threads wait on the list lock meanwhile, so the work cannot go
 	// to the task scheduler; plain threads do it.
-	if (context.interrupted) {
+	if (context.IsInterrupted()) {
 		throw InterruptException();
 	}
 	auto end = MinValue<idx_t>(position + PREFETCH_PARTITIONS, partition_indexes.size());
@@ -871,23 +893,24 @@ unique_ptr<HMSPartitionFileList> HMSPartitionFileList::PushdownFilters(ClientCon
 
 HMSMultiFileReader::HMSMultiFileReader(shared_ptr<HMSPartitionCache> cache_p,
                                        shared_ptr<HMSScanDiagnostics> diagnostics_p, vector<string> column_names_p,
-                                       vector<LogicalType> column_types_p, bool bind_to_table_columns_p)
+                                       vector<LogicalType> column_types_p, bool join_filters_p)
     : cache(std::move(cache_p)), diagnostics(std::move(diagnostics_p)), column_names(std::move(column_names_p)),
-      column_types(std::move(column_types_p)), bind_to_table_columns(bind_to_table_columns_p) {
+      column_types(std::move(column_types_p)), join_filters(join_filters_p) {
 	D_ASSERT(column_names.size() == column_types.size());
 }
 
-unique_ptr<MultiFileReader> HMSMultiFileReader::CreateInstance(const TableFunction &table_function) {
-	if (!table_function.function_info) {
-		throw InternalException("HMSMultiFileReader: the scan function carries no partition metadata");
-	}
-	auto &info = table_function.function_info->Cast<HMSScanFunctionInfo>();
-	return make_uniq<HMSMultiFileReader>(info.cache, info.diagnostics, info.column_names, info.column_types,
-	                                     info.bind_to_table_columns);
+unique_ptr<MultiFileReader> HMSMultiFileReader::CreateInstance(const BoundTableFunction &table_function) {
+	auto &info = GetHMSScanInfo(table_function);
+	auto result = make_uniq<HMSMultiFileReader>(info.cache, info.diagnostics, info.column_names, info.column_types,
+	                                            info.join_filters);
+	result->base_metrics = info.base_metrics;
+	return std::move(result);
 }
 
 unique_ptr<MultiFileReader> HMSMultiFileReader::Copy() const {
-	return make_uniq<HMSMultiFileReader>(cache, diagnostics, column_names, column_types, bind_to_table_columns);
+	auto result = make_uniq<HMSMultiFileReader>(cache, diagnostics, column_names, column_types, join_filters);
+	result->base_metrics = base_metrics;
+	return std::move(result);
 }
 
 //! The files under a table location, read without the partition list: an unpartitioned table, or PARTITION_MODE
@@ -932,22 +955,20 @@ shared_ptr<MultiFileList> HMSMultiFileReader::CreateFileList(ClientContext &cont
 }
 
 bool HMSMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
-                              vector<string> &names, MultiFileReaderBindData &bind_data) {
+                              vector<Identifier> &names, MultiFileReaderBindData &bind_data) {
 	// Produce the columns of the table entry, not those of whichever file happens to come first. The catalog hands
 	// columns to the scan by position, and the entry's list comes from elsewhere (one file under the table location,
 	// or the metastore), so binding on a data file can shift every column when files differ in order or content.
 	// Each file is matched to these columns by name instead. A column a file does not have reads as NULL, which is
 	// what Hive does for files written before ALTER TABLE ... ADD COLUMNS. Partition columns are part of the list;
-	// FinalizeBind fills them with constants, so they are never looked up in a file.
-	if (!bind_to_table_columns) {
-		// Files that do not name their columns (CSV): the format binds its own way, BindOptions adds the partitions
-		return false;
-	}
+	// FinalizeBind fills them with constants, so they are never looked up in a file. CSV files name their columns
+	// too, after the columns parameter the scan gets. Binding the format's own way would open the first file while
+	// binding, so every partition would be listed before the filters can select them.
 	for (idx_t i = 0; i < column_names.size(); i++) {
-		auto column = MultiFileColumnDefinition::CreateFromNameAndType(column_names[i], column_types[i]);
-		column.default_expression = make_uniq<ConstantExpression>(Value(column_types[i]));
+		auto column = MultiFileColumnDefinition::CreateFromNameAndType(Identifier(column_names[i]), column_types[i]);
+		column.default_expression = ConstantExpression::FromValue(Value(column_types[i]));
 		bind_data.schema.push_back(std::move(column));
-		names.push_back(column_names[i]);
+		names.emplace_back(column_names[i]);
 		return_types.push_back(column_types[i]);
 	}
 	bind_data.mapping = MultiFileColumnMappingMode::BY_NAME;
@@ -955,7 +976,7 @@ bool HMSMultiFileReader::Bind(MultiFileOptions &options, MultiFileList &files, v
 }
 
 void HMSMultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &files, vector<LogicalType> &return_types,
-                                     vector<string> &names, MultiFileReaderBindData &bind_data) {
+                                     vector<Identifier> &names, MultiFileReaderBindData &bind_data) {
 	// Partition values come from the metastore (or, in path mode, from this reader), never from DuckDB's hive
 	// partitioning, which requires key=value directories and rejects anything else
 	options.auto_detect_hive_partitioning = false;
@@ -963,20 +984,19 @@ void HMSMultiFileReader::BindOptions(MultiFileOptions &options, MultiFileList &f
 	options.hive_types_schema.clear();
 	MultiFileReader::BindOptions(options, files, return_types, names, bind_data);
 
-	// When the format bound its own way (CSV), add the partition columns, in the order the metastore declares them,
-	// as the table does. Bound to the table's columns, they are there already.
+	// The partition columns are among the table's columns: give them the types the metastore declares
 	auto &schema = cache->Schema();
 	for (idx_t i = 0; i < schema.names.size(); i++) {
 		bool found = false;
 		for (idx_t col = 0; col < names.size(); col++) {
-			if (StringUtil::CIEquals(names[col], schema.names[i])) {
+			if (StringUtil::CIEquals(names[col].GetIdentifierName(), schema.names[i])) {
 				return_types[col] = schema.types[i];
 				found = true;
 				break;
 			}
 		}
 		if (!found) {
-			names.push_back(schema.names[i]);
+			names.emplace_back(schema.names[i]);
 			return_types.push_back(schema.types[i]);
 		}
 	}
@@ -1007,34 +1027,34 @@ unique_ptr<MultiFileList> HMSMultiFileReader::ComplexFilterPushdown(ClientContex
 //! wrap the key range and IN list as optional filters; a bloom filter or a top-N bound cannot select partitions.
 static unique_ptr<Expression> TableFilterToExpression(const TableFilter &filter, const Expression &column) {
 	switch (filter.filter_type) {
-	case TableFilterType::OPTIONAL_FILTER: {
-		auto &optional = filter.Cast<OptionalFilter>();
+	case TableFilterType::LEGACY_OPTIONAL_FILTER: {
+		auto &optional = filter.Cast<LegacyOptionalFilter>();
 		return optional.child_filter ? TableFilterToExpression(*optional.child_filter, column) : nullptr;
 	}
-	case TableFilterType::BLOOM_FILTER:
-	case TableFilterType::DYNAMIC_FILTER:
+	case TableFilterType::LEGACY_BLOOM_FILTER:
+	case TableFilterType::LEGACY_DYNAMIC_FILTER:
 		return nullptr;
-	case TableFilterType::CONJUNCTION_AND:
-	case TableFilterType::CONJUNCTION_OR: {
-		auto is_and = filter.filter_type == TableFilterType::CONJUNCTION_AND;
-		auto &child_filters = is_and ? filter.Cast<ConjunctionAndFilter>().child_filters
-		                             : filter.Cast<ConjunctionOrFilter>().child_filters;
+	case TableFilterType::LEGACY_CONJUNCTION_AND:
+	case TableFilterType::LEGACY_CONJUNCTION_OR: {
+		auto is_and = filter.filter_type == TableFilterType::LEGACY_CONJUNCTION_AND;
+		auto &child_filters = is_and ? filter.Cast<LegacyConjunctionAndFilter>().child_filters
+		                             : filter.Cast<LegacyConjunctionOrFilter>().child_filters;
 		auto result = make_uniq<BoundConjunctionExpression>(is_and ? ExpressionType::CONJUNCTION_AND
 		                                                           : ExpressionType::CONJUNCTION_OR);
 		for (auto &child : child_filters) {
 			auto converted = TableFilterToExpression(*child, column);
 			if (converted) {
-				result->children.push_back(std::move(converted));
+				result->GetChildrenMutable().push_back(std::move(converted));
 			} else if (!is_and) {
 				// A part that says nothing makes the whole OR say nothing
 				return nullptr;
 			}
 		}
-		if (result->children.empty()) {
+		if (result->GetChildrenMutable().empty()) {
 			return nullptr;
 		}
-		if (result->children.size() == 1) {
-			return std::move(result->children[0]);
+		if (result->GetChildrenMutable().size() == 1) {
+			return std::move(result->GetChildrenMutable()[0]);
 		}
 		return std::move(result);
 	}
@@ -1043,30 +1063,32 @@ static unique_ptr<Expression> TableFilterToExpression(const TableFilter &filter,
 	}
 }
 
-unique_ptr<MultiFileList> HMSMultiFileReader::DynamicFilterPushdown(
-    ClientContext &context, const MultiFileList &files, const MultiFileOptions &options, const vector<string> &names,
-    const vector<LogicalType> &types, const vector<column_t> &column_ids, TableFilterSet &filters) {
+unique_ptr<MultiFileList> HMSMultiFileReader::DynamicFilterPushdown(const MultiFileList &files,
+                                                                    MultiFileDynamicPushdownInfo &pushdown) {
+	auto &context = pushdown.context;
+	auto &filters = pushdown.filters;
+	const auto &column_ids = pushdown.column_ids;
+	const auto &types = pushdown.column_types;
 	auto &schema = cache->Schema();
-	if (schema.names.empty() || filters.filters.empty() || !cache->DynamicPruning() || !bind_to_table_columns) {
-		// A CSV scan takes no join filters, and its global state counts the files of the list it was bound with,
-		// which would select every partition besides those selected here
+	if (schema.names.empty() || filters.FilterCount() == 0 || !cache->DynamicPruning() || !join_filters) {
 		return nullptr;
 	}
 	// The filters as expressions over this scan's columns, the way DuckDB's own pushdown makes them. Static filters
 	// come along; those already selected the partitions while planning, so they narrow nothing down again.
 	ExtraOperatorInfo extra_info;
-	MultiFilePushdownInfo info(0, names, column_ids, extra_info);
+	MultiFilePushdownInfo info(TableIndex(0), pushdown.column_names, pushdown.column_indexes, extra_info);
 	auto partition_column_ids = PartitionColumnIds(info, schema.names);
 	vector<unique_ptr<Expression>> expressions;
-	for (auto &entry : filters.filters) {
-		auto local_index = entry.first;
+	for (auto &entry : filters) {
+		auto local_index = entry.GetIndex().GetIndex();
 		if (local_index >= column_ids.size() || IsVirtualColumn(column_ids[local_index]) ||
 		    column_ids[local_index] >= types.size() || !partition_column_ids.count(local_index)) {
 			continue;
 		}
-		BoundColumnRefExpression column(types[column_ids[local_index]], ColumnBinding(0, local_index));
-		auto expression = TableFilterToExpression(*entry.second, column);
-		if (expression && ReferencesOnlyPartitionColumns(*expression, partition_column_ids, 0)) {
+		BoundColumnRefExpression column(types[column_ids[local_index]],
+		                                ColumnBinding(TableIndex(0), ProjectionIndex(local_index)));
+		auto expression = TableFilterToExpression(entry.Filter(), column);
+		if (expression && ReferencesOnlyPartitionColumns(*expression, partition_column_ids, TableIndex(0))) {
 			expressions.push_back(std::move(expression));
 		}
 	}
@@ -1204,7 +1226,7 @@ void HMSMultiFileReader::FinalizeBind(MultiFileReaderData &reader_data, const Mu
 			continue;
 		}
 		for (idx_t k = 0; k < schema.names.size(); k++) {
-			if (StringUtil::CIEquals(global_columns[column_id].name, schema.names[k])) {
+			if (StringUtil::CIEquals(global_columns[column_id].name.GetIdentifierName(), schema.names[k])) {
 				if (present[k]) {
 					reader_data.constant_map.Add(MultiFileGlobalIndex(i), values[k]);
 				}

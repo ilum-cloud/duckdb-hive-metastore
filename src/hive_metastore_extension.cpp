@@ -25,7 +25,7 @@ static unique_ptr<Catalog> HMSCatalogAttach(optional_ptr<StorageExtensionInfo> s
 	auto partition_mode = HMSPartitionMode::AUTO;
 	auto partition_filter_pushdown = HMSPartitionFilterPushdown::EXACT;
 	bool dynamic_partition_pruning = true;
-	for (auto &entry : info.options) {
+	for (auto &entry : attach_options.options) {
 		auto lower_name = StringUtil::Lower(entry.first);
 		if (lower_name == "type" || lower_name == "read_only") {
 			// already handled
@@ -63,13 +63,12 @@ static unique_ptr<Catalog> HMSCatalogAttach(optional_ptr<StorageExtensionInfo> s
 				                      pushdown);
 			}
 		} else if (lower_name == "dynamic_partition_pruning") {
-			Value enabled;
-			string error;
-			if (!entry.second.DefaultTryCastAs(LogicalType::BOOLEAN, enabled, &error) || enabled.IsNull()) {
+			auto enabled = entry.second.DefaultTryCastAs(LogicalType::BOOLEAN);
+			if (!enabled || enabled->IsNull()) {
 				throw BinderException("DYNAMIC_PARTITION_PRUNING must be true or false, got: %s",
 				                      entry.second.ToString());
 			}
-			dynamic_partition_pruning = BooleanValue::Get(enabled);
+			dynamic_partition_pruning = BooleanValue::Get(*enabled);
 		} else {
 			throw BinderException("Unrecognized option for HMS attach: %s", entry.first);
 		}

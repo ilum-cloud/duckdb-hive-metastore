@@ -1,4 +1,5 @@
 //===----------------------------------------------------------------------===//
+
 //                         DuckDB
 //
 // storage/hms_csv_options.hpp
@@ -8,6 +9,7 @@
 
 #pragma once
 
+#include "duckdb/common/named_parameter_map.hpp"
 #include "duckdb/common/case_insensitive_map.hpp"
 #include "duckdb/common/types/value.hpp"
 
@@ -21,7 +23,7 @@ struct HMSAPITable;
 //! table are never sniffed: sniffing reads files while binding, before the filters that select the partitions are
 //! known.
 void AddCSVReadOptions(ClientContext &context, const HMSAPITable &table, bool has_spark_schema, bool partitioned,
-                       case_insensitive_map_t<Value> &options);
+                       named_argument_map_t &options);
 
 //! A Java DateTimeFormatter pattern (Spark's dateFormat and timestampFormat) as a strftime format; false if some part
 //! of it has none

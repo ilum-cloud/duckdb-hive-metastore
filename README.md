@@ -270,9 +270,9 @@ GROUP BY f.store_id;
 Planning a scan without a filter on partition columns fetches no partition list: the row estimate comes from the
 first 32 partitions and the table's partition count. When the scan starts, after the join has read the other side,
 DuckDB hands the join keys to the scan, as a list (up to `dynamic_or_filter_threshold` rows on the other side, 50 by
-default) or else as the range between the smallest and the largest key. The partitions are then selected from those
-keys the same way as from a filter in the query: by the metastore, or on the partition names, or among the partitions
-a filter in the query already selected. Only the selected partitions are listed and read. `EXPLAIN ANALYZE` shows
+default) or else as a membership filter on the keys. The partitions are then selected from those keys the same way as
+from a filter in the query: by the metastore (a list), on the partition names (a membership filter, which the metastore
+cannot evaluate), or among the partitions a filter in the query already selected. Only the selected partitions are listed and read. `EXPLAIN ANALYZE` shows
 `HMS Partitions: N (method, dynamic)`, and the debug log line ends with `dynamic=1`.
 
 The join keys come from DuckDB's own join filter pushdown, so they reach a scan when DuckDB pushes them:
@@ -523,10 +523,10 @@ As testing this extension requires a running Hive Metastore, the tests require s
 The simplest way to run the full integration test suite is:
 
 ```bash
-make test-all
+OVERRIDE_GIT_DESCRIBE=v2.0.1 make test-all
 ```
 
-This command will:
+(`OVERRIDE_GIT_DESCRIBE` gives the build its release version, see [Branches](#branches).) This command will:
 
 1. Build the extension in release mode
 2. Start the Docker Compose environment (Hive Metastore, PostgreSQL, MinIO)
@@ -596,6 +596,23 @@ LOAD hive_metastore;
 ```
 
 ## Extension updating
+
+### Branches
+
+Each branch builds against one DuckDB release line:
+
+| Branch           | DuckDB                          |
+| ---------------- | ------------------------------- |
+| `main`           | v2.0.1                          |
+| `v1.5-variegata` | v1.5.3                          |
+| `v1.5.2`         | v1.5.2                          |
+| `v1.4-andium`    | v1.4 LTS                        |
+| `next`           | DuckDB `main` (the next release) |
+
+DuckDB 2 takes its version from the environment, not from `git describe`. Build with `OVERRIDE_GIT_DESCRIBE=v2.0.1`
+(CI does), otherwise the build is a dev version and `INSTALL` cannot fetch extensions such as avro, delta or iceberg.
+
+### Updating to a new DuckDB release
 
 When cloning this template, the target version of DuckDB should be the latest stable release of DuckDB. However, there
 will inevitably come a time when a new DuckDB is released and the extension repository needs updating. This process goes

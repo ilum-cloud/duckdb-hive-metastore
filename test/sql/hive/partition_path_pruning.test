@@ -23,6 +23,10 @@ ATTACH 'thrift://localhost:9083' AS hms_path (TYPE hive_metastore, PARTITION_MOD
 statement ok
 DESCRIBE hms_path.sample_db.reviews;
 
+# Listing requests carry their prefix in the query string, which the HTTP log redacts by default
+statement ok
+SET redact_http_logs = false;
+
 statement ok
 CALL enable_logging(level='debug', storage='memory');
 
