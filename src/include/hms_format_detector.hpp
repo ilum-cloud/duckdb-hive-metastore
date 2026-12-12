@@ -16,7 +16,7 @@ namespace duckdb {
 namespace hms {
 
 // Enum for detected table formats
-enum class TableFormat { PARQUET, DELTA, ICEBERG, AVRO, CSV, UNKNOWN };
+enum class TableFormat { PARQUET, DELTA, ICEBERG, HUDI, AVRO, CSV, UNKNOWN };
 
 // Result of format detection
 struct FormatDetectionResult {
@@ -34,6 +34,9 @@ struct FormatDetectionResult {
 	}
 	bool IsIceberg() const {
 		return format == TableFormat::ICEBERG;
+	}
+	bool IsHudi() const {
+		return format == TableFormat::HUDI;
 	}
 	bool IsParquet() const {
 		return format == TableFormat::PARQUET;
@@ -66,7 +69,7 @@ public:
 
 private:
 	// Check format from parameters (provider, table_type)
-	static bool CheckFormatFromParameters(const HMSAPITable &table_data, bool &is_delta, bool &is_iceberg);
+	static TableFormat CheckFormatFromParameters(const HMSAPITable &table_data);
 
 	// Check format from input format and serialization lib
 	static TableFormat CheckFormatFromStorageDescriptor(const HMSAPITable &table_data);

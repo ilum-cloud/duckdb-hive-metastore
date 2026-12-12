@@ -16,6 +16,7 @@ namespace hms {
 namespace format {
 constexpr const char *DELTA = "delta";
 constexpr const char *ICEBERG = "iceberg";
+constexpr const char *HUDI = "hudi";
 constexpr const char *PARQUET = "parquet";
 constexpr const char *AVRO = "avro";
 constexpr const char *CSV = "csv";
@@ -83,6 +84,10 @@ constexpr const char *AVRO_SERDE_LIB = "org.apache.hadoop.hive.serde2.avro.AvroS
 // Iceberg
 constexpr const char *ICEBERG_INPUT_FORMAT = "HiveIcebergInputFormat";
 
+// Hudi Hive Sync input formats
+constexpr const char *HUDI_PARQUET_INPUT = "org.apache.hudi.hadoop.HoodieParquetInputFormat";
+constexpr const char *HUDI_REALTIME_INPUT = "org.apache.hudi.hadoop.realtime.HoodieParquetRealtimeInputFormat";
+
 // CSV/Text
 constexpr const char *TEXT_INPUT = "TextInputFormat";
 constexpr const char *LAZY_SIMPLE_SERDE = "LazySimpleSerDe";
@@ -103,6 +108,7 @@ constexpr const char *FIELD_DELIM = "field.delim";
 namespace scan_function {
 constexpr const char *DELTA_SCAN = "delta_scan";
 constexpr const char *ICEBERG_SCAN = "iceberg_scan";
+constexpr const char *READ_HUDI = "read_hudi";
 constexpr const char *PARQUET_SCAN = "parquet_scan";
 constexpr const char *READ_AVRO = "read_avro";
 constexpr const char *READ_CSV = "read_csv";
