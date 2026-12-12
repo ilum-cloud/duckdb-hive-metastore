@@ -85,6 +85,8 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+          # DuckDB's format check runs cmake-format, which fails on Python 3.15
+          python-version: "3.13"
 
       - name: Cache Python environment
         uses: actions/cache@v4

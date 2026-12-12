@@ -43,6 +43,10 @@ SELECT id, name, note, day, region, name IS NULL, note IS NULL FROM hms.sample_d
 statement ok
 CALL hms_clear_cache();
 
+# Listing requests carry their prefix in the query string, which the HTTP log redacts by default
+statement ok
+SET redact_http_logs = false;
+
 statement ok
 CALL enable_logging(level='debug', storage='memory');
 

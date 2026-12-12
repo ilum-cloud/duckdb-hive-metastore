@@ -83,14 +83,13 @@ static Value PartitionValue(const string &raw, const LogicalType &type, const st
 	if (raw == "__HIVE_DEFAULT_PARTITION__") {
 		return Value(type);
 	}
-	Value result;
-	string error;
-	if (!Value(raw).DefaultTryCastAs(type, result, &error)) {
+	auto result = Value(raw).DefaultTryCastAs(type);
+	if (!result) {
 		throw InvalidInputException(
 		    "Partition \"%s\" of table \"%s\": cannot read the value '%s' of partition column \"%s\" as %s",
 		    partition_name, table_name, raw, column, type.ToString());
 	}
-	return result;
+	return std::move(*result);
 }
 
 //! A statistic from a partition's parameters, under the first of the keys present. Hive stores -1 when unknown, and 0
@@ -434,12 +433,11 @@ static vector<Value> ValuesFromName(const string &name, const HMSPartitionSchema
 		if (raw == "__HIVE_DEFAULT_PARTITION__") {
 			continue;
 		}
-		Value value;
-		string error;
-		if (!Value(raw).DefaultTryCastAs(schema.types[i], value, &error)) {
+		auto value = Value(raw).DefaultTryCastAs(schema.types[i]);
+		if (!value) {
 			continue;
 		}
-		values[i] = std::move(value);
+		values[i] = std::move(*value);
 		known[i] = true;
 	}
 	return values;

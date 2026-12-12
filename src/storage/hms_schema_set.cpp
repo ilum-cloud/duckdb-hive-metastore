@@ -19,7 +19,7 @@ static bool IsInternalTable(const string &catalog, const string &schema) {
 
 unique_ptr<HMSSchemaEntry> HMSSchemaSet::MakeSchemaEntry(const string &name) {
 	CreateSchemaInfo info;
-	info.schema = name;
+	info.GetQualifiedNameMutable() = QualifiedName(catalog.GetName(), Identifier(name), Identifier());
 	info.internal = IsInternalTable(GetHMSCatalog().catalog_name, name);
 	auto schema_entry = make_uniq<HMSSchemaEntry>(catalog, info);
 	HMSAPISchema schema;

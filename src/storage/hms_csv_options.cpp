@@ -126,8 +126,7 @@ bool TranslateJavaDateFormat(const string &pattern, string &result) {
 }
 
 //! The dialect Spark wrote a CSV table's files in, from the options of the table (CSVOptions and their defaults)
-static void AddSparkCSVOptions(ClientContext &context, const HMSAPITable &table,
-                               case_insensitive_map_t<Value> &options) {
+static void AddSparkCSVOptions(ClientContext &context, const HMSAPITable &table, named_argument_map_t &options) {
 	auto &parameters = table.serde_parameters;
 	string value;
 	string delimiter = ",";
@@ -189,7 +188,7 @@ static void AddSparkCSVOptions(ClientContext &context, const HMSAPITable &table,
 }
 
 void AddCSVReadOptions(ClientContext &context, const HMSAPITable &table, bool has_spark_schema, bool partitioned,
-                       case_insensitive_map_t<Value> &options) {
+                       named_argument_map_t &options) {
 	// Default Hive delimiter is \001 (Ctrl-A)
 	string delim = string(1, hms::constants::DEFAULT_HIVE_DELIMITER);
 	auto it = table.serde_parameters.find(hms::serde_param::FIELD_DELIM);

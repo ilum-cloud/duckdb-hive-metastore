@@ -13,7 +13,8 @@ add_subdirectory(src)
 build_static_extension(${TARGET_NAME} ${ALL_OBJECT_FILES})
 build_loadable_extension(${TARGET_NAME} " " ${ALL_OBJECT_FILES})
 
-# Link Thrift library - uses thrift::thrift target from src/thrift/CMakeLists.txt
+# Link Thrift library - uses thrift::thrift target from
+# src/thrift/CMakeLists.txt
 target_link_libraries(${EXTENSION_NAME} thrift::thrift)
 target_link_libraries(${LOADABLE_EXTENSION_NAME} thrift::thrift)
 

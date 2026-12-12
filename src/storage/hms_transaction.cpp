@@ -106,7 +106,7 @@ vector<reference<CatalogEntry>> HMSTransaction::RecordScan(const HMSCatalogSet &
 	vector<reference<CatalogEntry>> result;
 	case_insensitive_set_t scanned_names;
 	for (auto &entry : scan) {
-		auto &name = entry.get().name;
+		auto &name = entry.get().name.GetIdentifierName();
 		scanned_names.insert(name);
 		auto resolved = snapshot.entries.find(name);
 		if (resolved == snapshot.entries.end()) {
