@@ -277,7 +277,8 @@ bool HMSTableEntry::DiscoverDynamicSchema(ClientContext &context, Catalog &catal
 	// Detect format
 	auto format_result = hms::FormatDetector::Detect(table_data);
 
-	if (!format_result.IsDelta() && !format_result.IsIceberg() && !format_result.IsHudi() && !format_result.IsParquet()) {
+	if (!format_result.IsDelta() && !format_result.IsIceberg() && !format_result.IsHudi() &&
+	    !format_result.IsParquet()) {
 		return false; // Not a dynamic schema table
 	}
 
