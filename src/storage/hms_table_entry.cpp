@@ -548,14 +548,16 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 	// Keep what the bind set on the function: the catalog hands DuckDB a TableFunction, not the bound one
 	static_cast<BaseTableFunction &>(scan_function) = bound_scan_function; // NOLINT(cppcoreguidelines-slicing)
 	if (format_result.IsHudi()) {
+		constexpr auto schema_changed =
+		    "Hudi schema changed while binding Hive Metastore table '%s'. Run CALL hms_clear_cache(); then retry.";
 		auto &columns = GetColumns();
 		if (names.size() != columns.LogicalColumnCount() || return_types.size() != names.size()) {
-			throw BinderException("Hudi schema changed while binding Hive Metastore table '%s'", name);
+			throw BinderException(schema_changed, name);
 		}
 		for (idx_t i = 0; i < names.size(); i++) {
 			auto &column = columns.GetColumn(LogicalIndex(i));
 			if (names[i] != column.Name() || return_types[i] != column.Type()) {
-				throw BinderException("Hudi schema changed while binding Hive Metastore table '%s'", name);
+				throw BinderException(schema_changed, name);
 			}
 		}
 	}
