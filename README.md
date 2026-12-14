@@ -621,7 +621,7 @@ Each branch builds against one DuckDB release line:
 | Branch           | DuckDB                          |
 | ---------------- | ------------------------------- |
 | `main`           | v2.0.1                          |
-| `v1.5-variegata` | v1.5.3                          |
+| `v1.5-variegata` | v1.5.6                          |
 | `v1.5.2`         | v1.5.2                          |
 | `v1.4-andium`    | v1.4 LTS                        |
 | `next`           | DuckDB `main` (the next release) |
