@@ -172,7 +172,8 @@ test-cross-engine-scenarios: release
 .PHONY: tidy-check
 tidy-check:
 	mkdir -p ./build/tidy
-	cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_DEBUG_FLAGS) -DDISABLE_UNITY=1 -DCLANG_TIDY=1 -S $(DUCKDB_SRCDIR) -B build/tidy
+	# DuckDB skips find_package(Python3) for CLANG_TIDY builds, but patching httpfs (APPLY_PATCHES) runs a Python script
+	cmake $(GENERATOR) $(BUILD_FLAGS) $(EXT_DEBUG_FLAGS) -DDISABLE_UNITY=1 -DCLANG_TIDY=1 -DPython3_EXECUTABLE=$(shell command -v python3) -S $(DUCKDB_SRCDIR) -B build/tidy
 	cmake --build build/tidy --target hms_thrift_lib -j$(shell nproc)
 	cp duckdb/.clang-tidy build/tidy/.clang-tidy
 	cd build/tidy && python3 ../../duckdb/scripts/run-clang-tidy.py '$(PROJ_DIR)src/.*/' -header-filter '$(PROJ_DIR)src/.*/' -quiet ${TIDY_THREAD_PARAMETER} ${TIDY_BINARY_PARAMETER} ${TIDY_PERFORM_CHECKS}
