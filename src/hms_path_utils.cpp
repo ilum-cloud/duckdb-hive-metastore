@@ -121,6 +121,15 @@ NormalizedPathResult PathUtils::NormalizeScanPath(const string &storage_path, co
 		}
 	}
 
+	// An Iceberg table's current snapshot is the metadata file the metastore points at (Hive catalogs of Spark and
+	// Trino write no version-hint.text): read that one instead of guessing the latest file in the table directory
+	if (format.IsIceberg()) {
+		auto metadata_location = table_data.parameters.find(iceberg_param::METADATA_LOCATION);
+		if (metadata_location != table_data.parameters.end() && !metadata_location->second.empty()) {
+			scan_path = metadata_location->second;
+		}
+	}
+
 	// Handle HTTP to S3 conversion (for MinIO compatibility)
 	if (StringUtil::StartsWith(scan_path, url::HTTP)) {
 		constexpr size_t HTTP_PREFIX_LEN = 7;
@@ -200,8 +209,10 @@ string PathUtils::AppendGlobPattern(const string &path, const FormatDetectionRes
 
 	string glob;
 	if (format.IsParquet()) {
-		// For partitioned tables, use recursive glob
-		glob = is_partitioned ? "/**/*.parquet" : "/*.parquet";
+		// An unpartitioned table reads every file Hive does not consider hidden (names starting with `_` or `.`):
+		// Hive and Trino write data files without an extension (`000000_0`). A partition falls back to that pattern
+		// when the extension finds nothing (BuildPartitionFallbackGlobPattern).
+		glob = is_partitioned ? "/**/*.parquet" : "/[!_.]*";
 	} else if (format.IsAvro()) {
 		// Hive's AvroContainerOutputFormat writes files with no extension
 		// (e.g. `000000_0`), while Spark's `format("avro")` writer uses `.avro`.

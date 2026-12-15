@@ -6,7 +6,7 @@ EXT_CONFIG=${PROJ_DIR}extension_config.cmake
 
 # Core extensions that we need for crucial testing
 # IF you have a better idea how to add delta + avro + iceberg here, please suggest and fire a PR
-DEFAULT_TEST_EXTENSION_DEPS=parquet;httpfs
+DEFAULT_TEST_EXTENSION_DEPS=parquet;httpfs;json
 
 # Include the Makefile from extension-ci-tools
 include extension-ci-tools/makefiles/duckdb_extension.Makefile

@@ -269,6 +269,7 @@ static map<string, string> DefinitionParameters(const map<string, string> &param
 	for (const auto &entry : parameters) {
 		if (entry.first == hms::spark_param::PROVIDER || entry.first == hms::table_type::TABLE_TYPE ||
 		    entry.first == "location" || entry.first == "path" ||
+		    entry.first == hms::iceberg_param::METADATA_LOCATION ||
 		    StringUtil::StartsWith(entry.first, hms::spark_param::SCHEMA)) {
 			result.insert(entry);
 		}

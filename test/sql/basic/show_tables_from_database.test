@@ -31,12 +31,14 @@ ORDER BY table_name;
 ----
 cross_engine_parquet
 customers
+customers_hive_files
 decimal_partitioned
 inventory
 multi_partition
 orders
 products
 reviews
+reviews_hive_files
 shipments
 spark_writable_parquet
 type_test
