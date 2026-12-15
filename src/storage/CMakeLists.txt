@@ -7,6 +7,7 @@ add_library(
   hms_multi_file_reader.cpp
   hms_partition_filter.cpp
   hms_partition_resolver.cpp
+  hms_scan_serialization.cpp
   hms_schema_entry.cpp
   hms_schema_set.cpp
   hms_table_entry.cpp

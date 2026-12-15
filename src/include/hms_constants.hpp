@@ -65,6 +65,12 @@ constexpr const char *ICEBERG = "ICEBERG";
 constexpr const char *DELTA = "DELTA";
 } // namespace table_type
 
+// Iceberg table parameters
+namespace iceberg_param {
+// The table's current metadata file, which every commit changes
+constexpr const char *METADATA_LOCATION = "metadata_location";
+} // namespace iceberg_param
+
 // Storage format classes
 namespace storage_format {
 // Parquet

@@ -10,6 +10,7 @@
 #include "hms_format_detector.hpp"
 #include "hms_path_utils.hpp"
 #include "storage/hms_transaction.hpp"
+#include "storage/hms_scan_serialization.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 #include "duckdb/storage/table_storage_info.hpp"
 #include "duckdb/main/database.hpp"
@@ -451,8 +452,9 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 		AddHudiScanOptions(*table_data, param_map);
 	}
 
-	// For Iceberg tables, add allow_moved_paths for better path handling
-	if (format_result.IsIceberg()) {
+	// For Iceberg tables read through their directory, add allow_moved_paths for better path handling. A metadata
+	// file is read as it is: the option would resolve the files it names against the file's own path
+	if (format_result.IsIceberg() && !StringUtil::EndsWith(scan_path, ".json")) {
 		param_map["allow_moved_paths"] = Value::BOOLEAN(true);
 	}
 
@@ -567,12 +569,10 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 	// This allows the OpenLineage optimizer to identify this as an HMS table
 	// The metadata is now read from table entry tags instead of being encoded here
 	TableFunction hms_function = scan_function;
-	string fully_qualified_name =
-	    catalog.GetName().GetIdentifierName() + "." + schema.name.GetIdentifierName() + "." + name.GetIdentifierName();
-	// URL encode to safely handle special characters like '##'
-	string encoded_name = StringUtil::URLEncode(fully_qualified_name);
-	hms_function.SetName(Identifier("hms_scan##" + encoded_name));
-	hms_function.verify_serialization = false; // Custom dynamic function cannot be serialized
+	hms_function.SetName(Identifier(HMSScanSerialization::FunctionName(
+	    catalog.GetName().GetIdentifierName(), schema.name.GetIdentifierName(), name.GetIdentifierName())));
+	HMSScanSerialization::Configure(hms_function, catalog.GetName().GetIdentifierName(),
+	                                schema.name.GetIdentifierName(), format_result);
 
 	return hms_function;
 }
