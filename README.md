@@ -139,11 +139,7 @@ ATTACH 'thrift://localhost:9083' AS hms (TYPE hive_metastore);
 SELECT * FROM hms.analytics.events_mor_rt;
 ```
 
-The metastore supplies the Hudi table location. The Hudi extension reads the timeline and determines which files to scan. Hive Sync registrations with the realtime input format include uncompacted log updates and deletes. Registrations with the read-optimized input format read base files. Hudi support is read-only. The community Hudi 0.4.0 reader gets its S3 credentials from the process environment. Set `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `AWS_REGION` before starting DuckDB. Set `AWS_SESSION_TOKEN` when using temporary credentials. DuckDB S3 secrets are ignored by this release.
-
-Set the AWS credential variables before listing tables in an HMS schema that contains S3-backed Hudi tables. With no credentials available, the Hudi reader can retry EC2 instance metadata for each table during schema discovery, delaying the listing. [Hudi credential discovery issue](https://github.com/alitrack/duckdb-hudi/issues/40).
-
-For a local S3-compatible service such as MinIO or Silo, also set `AWS_ENDPOINT_URL=http://localhost:9000`, `AWS_ALLOW_HTTP=true`, and `AWS_VIRTUAL_HOSTED_STYLE_REQUEST=false` when the endpoint uses HTTP and path-style addressing.
+The metastore supplies the Hudi table location. The Hudi extension reads the timeline and determines which files to scan. Hive Sync registrations with the realtime input format include uncompacted log updates and deletes. Registrations with the read-optimized input format read base files. Hudi support is read-only. Use hudi 0.5.0 or later (`FORCE INSTALL hudi FROM community` updates an older install). It reads S3 with the same DuckDB S3 secret as the other formats. Hudi 0.4.0 ignored DuckDB secrets and only took credentials from the `AWS_*` environment variables, and with none set, listing a schema that holds Hudi tables waited on EC2 instance metadata retries for each of them.
 
 ### Connecting to Hive Metastore
 
