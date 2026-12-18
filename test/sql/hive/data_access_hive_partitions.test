@@ -48,3 +48,9 @@ SELECT product_id, customer_id, rating FROM hms.sample_db.reviews WHERE review_i
 1
 1
 1
+
+# Writing a partitioned table is refused, and the message names the table as written
+statement error
+INSERT INTO hms.sample_db.reviews SELECT * FROM hms.sample_db.reviews LIMIT 1;
+----
+INSERT into partitioned HMS tables is not yet supported (table 'reviews')

@@ -94,11 +94,11 @@ label	VARCHAR
 
 # --- Scenario 2: INSERT into an Avro table is rejected ---
 # PlanHMSWrite throws NotImplementedException when format is not Parquet or CSV.
-# Expected error contains: "INSERT is not yet supported for the storage format"
+# Expected error contains: "INSERT is not yet supported for the storage format", naming the table as written
 statement error
 INSERT INTO hms.sample_db.duck_avro_evo VALUES (1, 'x', 1.23, DATE '2024-01-01', TIMESTAMP '2024-01-01 00:00:00');
 ----
-INSERT is not yet supported for the storage format
+INSERT is not yet supported for the storage format of HMS table 'duck_avro_evo' (
 
 # --- Scenario 3: CTAS targeting Avro format is rejected BEFORE the HMS entry is registered ---
 # PlanCreateTableAs pre-validates the requested format and throws NotImplementedException for
