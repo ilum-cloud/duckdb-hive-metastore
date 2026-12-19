@@ -14,10 +14,10 @@ static constexpr idx_t TABLE_OBJECTS_BATCH_SIZE = 100;
 // full storage descriptor.
 static constexpr idx_t PARTITION_BATCH_SIZE = 200;
 
-unique_ptr<HMSClient> HMSAPI::GetClient(const string &endpoint) {
+unique_ptr<HMSClient> HMSAPI::GetClient(const HMSEndpoint &endpoint) {
 	// Parse host and port from endpoint
 	// Expected format: "thrift://hostname:port" or "hostname:port"
-	string parsed_endpoint = endpoint;
+	string parsed_endpoint = endpoint.uri;
 	string prefix = "thrift://";
 	if (StringUtil::StartsWith(parsed_endpoint, prefix)) {
 		parsed_endpoint = parsed_endpoint.substr(prefix.length());
@@ -25,7 +25,7 @@ unique_ptr<HMSClient> HMSAPI::GetClient(const string &endpoint) {
 
 	auto parts = StringUtil::Split(parsed_endpoint, ":");
 	if (parts.size() != 2) {
-		throw InvalidInputException("Invalid HMS endpoint format. Expected 'hostname:port', got: %s", endpoint);
+		throw InvalidInputException("Invalid HMS endpoint format. Expected 'hostname:port', got: %s", endpoint.uri);
 	}
 
 	string host = parts[0];
@@ -38,12 +38,12 @@ unique_ptr<HMSClient> HMSAPI::GetClient(const string &endpoint) {
 		throw InvalidInputException("Port number out of range in HMS endpoint: %s", parts[1]);
 	}
 
-	auto client = make_uniq<HMSClient>(host, port);
+	auto client = make_uniq<HMSClient>(host, port, endpoint.kerberos);
 	client->Open();
 	return client;
 }
 
-vector<HMSAPISchema> HMSAPI::GetSchemas(ClientContext &ctx, const string &endpoint) {
+vector<HMSAPISchema> HMSAPI::GetSchemas(ClientContext &ctx, const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_all_databases");
 	auto client = GetClient(endpoint);
 	auto db_names = client->GetAllDatabases();
@@ -60,13 +60,13 @@ vector<HMSAPISchema> HMSAPI::GetSchemas(ClientContext &ctx, const string &endpoi
 	return schemas;
 }
 
-vector<string> HMSAPI::GetTableNames(ClientContext &ctx, const string &schema, const string &endpoint) {
+vector<string> HMSAPI::GetTableNames(ClientContext &ctx, const string &schema, const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_all_tables db=%s", schema);
 	auto client = GetClient(endpoint);
 	return client->GetAllTables(schema);
 }
 
-case_insensitive_map_t<vector<string>> HMSAPI::GetAllTableNames(ClientContext &ctx, const string &endpoint) {
+case_insensitive_map_t<vector<string>> HMSAPI::GetAllTableNames(ClientContext &ctx, const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_table_meta");
 	auto client = GetClient(endpoint);
 	case_insensitive_map_t<vector<string>> result;
@@ -77,7 +77,7 @@ case_insensitive_map_t<vector<string>> HMSAPI::GetAllTableNames(ClientContext &c
 }
 
 unique_ptr<HMSAPITable> HMSAPI::GetTable(ClientContext &ctx, const string &schema, const string &table,
-                                         const string &endpoint) {
+                                         const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_table db=%s table=%s", schema, table);
 	auto client = GetClient(endpoint);
 	Apache::Hadoop::Hive::Table thrift_table;
@@ -87,7 +87,7 @@ unique_ptr<HMSAPITable> HMSAPI::GetTable(ClientContext &ctx, const string &schem
 	return make_uniq<HMSAPITable>(FromThrift(thrift_table));
 }
 
-unique_ptr<HMSAPISchema> HMSAPI::GetSchema(ClientContext &ctx, const string &schema, const string &endpoint) {
+unique_ptr<HMSAPISchema> HMSAPI::GetSchema(ClientContext &ctx, const string &schema, const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_database db=%s", schema);
 	auto client = GetClient(endpoint);
 	Apache::Hadoop::Hive::Database database;
@@ -101,7 +101,7 @@ unique_ptr<HMSAPISchema> HMSAPI::GetSchema(ClientContext &ctx, const string &sch
 }
 
 vector<HMSAPITable> HMSAPI::GetTables(ClientContext &ctx, const string &schema, const vector<string> &table_names,
-                                      const string &endpoint) {
+                                      const HMSEndpoint &endpoint) {
 	vector<HMSAPITable> result;
 	if (table_names.empty()) {
 		return result;
@@ -122,7 +122,7 @@ vector<HMSAPITable> HMSAPI::GetTables(ClientContext &ctx, const string &schema, 
 }
 
 vector<string> HMSAPI::GetPartitionNames(ClientContext &ctx, const string &schema, const string &table,
-                                         const string &endpoint, int16_t max_parts) {
+                                         const HMSEndpoint &endpoint, int16_t max_parts) {
 	if (max_parts < 0) {
 		DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_partition_names db=%s table=%s", schema, table);
 	} else {
@@ -133,7 +133,7 @@ vector<string> HMSAPI::GetPartitionNames(ClientContext &ctx, const string &schem
 	return client->GetPartitionNames(schema, table, max_parts);
 }
 
-bool HMSAPI::HasPartitions(ClientContext &ctx, const string &schema, const string &table, const string &endpoint) {
+bool HMSAPI::HasPartitions(ClientContext &ctx, const string &schema, const string &table, const HMSEndpoint &endpoint) {
 	return !GetPartitionNames(ctx, schema, table, endpoint, 1).empty();
 }
 
@@ -148,8 +148,8 @@ static HMSAPIPartition PartitionFromThrift(const Apache::Hadoop::Hive::Partition
 }
 
 bool HMSAPI::TryGetPartitionsByFilter(ClientContext &ctx, const string &schema, const string &table,
-                                      const string &filter, const string &endpoint, vector<HMSAPIPartition> &result,
-                                      string &rejection) {
+                                      const string &filter, const HMSEndpoint &endpoint,
+                                      vector<HMSAPIPartition> &result, string &rejection) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_partitions_by_filter db=%s table=%s filter=%s", schema, table,
 	                 filter);
 	auto client = GetClient(endpoint);
@@ -164,14 +164,15 @@ bool HMSAPI::TryGetPartitionsByFilter(ClientContext &ctx, const string &schema, 
 	return true;
 }
 
-idx_t HMSAPI::CountPartitions(ClientContext &ctx, const string &schema, const string &table, const string &endpoint) {
+idx_t HMSAPI::CountPartitions(ClientContext &ctx, const string &schema, const string &table,
+                              const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_num_partitions_by_filter db=%s table=%s", schema, table);
 	auto count = GetClient(endpoint)->CountPartitions(schema, table);
 	return count < 0 ? 0 : static_cast<idx_t>(count);
 }
 
 vector<HMSAPIPartition> HMSAPI::GetFirstPartitions(ClientContext &ctx, const string &schema, const string &table,
-                                                   const string &endpoint, int16_t max_parts) {
+                                                   const HMSEndpoint &endpoint, int16_t max_parts) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=get_partitions db=%s table=%s max_parts=%d", schema, table, max_parts);
 	vector<HMSAPIPartition> result;
 	for (const auto &partition : GetClient(endpoint)->GetPartitions(schema, table, max_parts)) {
@@ -181,7 +182,7 @@ vector<HMSAPIPartition> HMSAPI::GetFirstPartitions(ClientContext &ctx, const str
 }
 
 vector<HMSAPIPartition> HMSAPI::GetPartitions(ClientContext &ctx, const string &schema, const string &table,
-                                              const vector<string> &partition_names, const string &endpoint) {
+                                              const vector<string> &partition_names, const HMSEndpoint &endpoint) {
 	vector<HMSAPIPartition> result;
 	if (partition_names.empty()) {
 		return result;
@@ -286,13 +287,14 @@ bool HMSAPITable::HasSameDefinition(const HMSAPITable &other) const {
 	       DefinitionParameters(parameters) == DefinitionParameters(other.parameters);
 }
 
-void HMSAPI::CreateTable(ClientContext &ctx, const Apache::Hadoop::Hive::Table &table, const string &endpoint) {
+void HMSAPI::CreateTable(ClientContext &ctx, const Apache::Hadoop::Hive::Table &table, const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=create_table db=%s table=%s", table.dbName, table.tableName);
 	auto client = GetClient(endpoint);
 	client->CreateTable(table);
 }
 
-bool HMSAPI::DropTable(ClientContext &ctx, const string &db_name, const string &table_name, const string &endpoint) {
+bool HMSAPI::DropTable(ClientContext &ctx, const string &db_name, const string &table_name,
+                       const HMSEndpoint &endpoint) {
 	DUCKDB_LOG_DEBUG(ctx, "hive_metastore rpc=drop_table db=%s table=%s", db_name, table_name);
 	auto client = GetClient(endpoint);
 	// delete_data=false: HMS extension manages the catalog only, not the underlying

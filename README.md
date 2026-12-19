@@ -161,12 +161,56 @@ ATTACH 'thrift://<host>:<port>' AS <catalog_name> (<options>);
   - `PARTITION_MODE`: How the files of a partitioned table are located: `auto` (default), `hms` or `path`. See [Partitioned tables](#partitioned-tables).
   - `PARTITION_FILTER_PUSHDOWN`: Which filters on partition columns the metastore evaluates: `exact` (default), `all` or `off`. See [Filters the metastore evaluates](#filters-the-metastore-evaluates).
   - `DYNAMIC_PARTITION_PRUNING`: Whether the keys a join pushes into a partitioned scan select its partitions: `true` (default) or `false`. See [Partitions selected by a join](#partitions-selected-by-a-join).
+  - `SECRET`: The `hms_kerberos` secret to authenticate with. Without it, a secret whose scope matches the endpoint is used. See [Kerberos](#kerberos).
 
 **Example:**
 
 ```sql
 ATTACH 'thrift://localhost:9083' AS my_hms (TYPE hive_metastore);
 ```
+
+### Kerberos
+
+A metastore with `hive.metastore.sasl.enabled` (every secured CDP, HDP or Bigtop cluster) wants Kerberos. Create an
+`hms_kerberos` secret before attaching:
+
+```sql
+-- Tickets from the ticket cache, as `kinit` left them
+CREATE SECRET hms_krb (TYPE hms_kerberos);
+
+-- Or from a keytab
+CREATE SECRET hms_krb (
+    TYPE hms_kerberos,
+    PRINCIPAL 'analyst@EXAMPLE.COM',
+    KEYTAB '/etc/security/keytabs/analyst.keytab',
+    SCOPE 'thrift://metastore.example.com:9083'
+);
+
+ATTACH 'thrift://metastore.example.com:9083' AS hms (TYPE hive_metastore);
+```
+
+An `hms_kerberos` secret takes:
+
+- `PRINCIPAL`: the client principal. Without it, the principal of the keytab or the ticket cache.
+- `KEYTAB`: a keytab to get tickets from. They go to a ticket cache of the catalog's own, in memory, and are renewed
+  from the keytab as needed; your default ticket cache is left alone.
+- `CCACHE`: a ticket cache other than the default one (`KRB5CCNAME`), e.g. `FILE:/tmp/krb5cc_analyst`.
+- `SERVICE_PRINCIPAL`: the metastore's principal, its `hive.metastore.kerberos.principal`. Defaults to `hive/_HOST`;
+  `_HOST` stands for the metastore's host name, and a realm can be added (`hive/_HOST@EXAMPLE.COM`). A bare service
+  name (`hive`) is completed for the host through `krb5.conf`.
+
+`KEYTAB` and `CCACHE` need MIT Kerberos, the default on Linux. Without them, any GSSAPI library works (Heimdal, macOS).
+
+The connection is protected the way the metastore asks for (`hadoop.rpc.protection`): `authentication`, `integrity`
+or `privacy`, which encrypts all metadata traffic. The client also checks the metastore's identity (mutual
+authentication).
+
+Kerberos uses the system's GSSAPI library (`libgssapi_krb5.so.2` on Linux, `GSS.framework` on macOS), loaded only
+when an `hms_kerberos` secret is used, and the system's Kerberos configuration: `/etc/krb5.conf`, or the file
+`KRB5_CONFIG` names when DuckDB starts. Not supported on Windows.
+
+Delegation tokens are not supported. Reading data on HDFS is not supported by DuckDB; Kerberos here secures the
+metastore connection, data on object storage is read with the usual DuckDB secrets.
 
 ### Partitioned tables
 
