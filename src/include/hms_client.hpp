@@ -4,6 +4,7 @@
 #include <vector>
 #include <memory>
 #include "duckdb/common/common.hpp"
+#include "hms_kerberos.hpp"
 
 // Thrift headers
 #include <thrift/transport/TSocket.h>
@@ -15,9 +16,20 @@
 
 namespace duckdb {
 
+//! Where a catalog's metastore is, and how to authenticate to it
+struct HMSEndpoint {
+	HMSEndpoint() = default;
+	explicit HMSEndpoint(string uri_p) : uri(std::move(uri_p)) {
+	}
+	//! thrift://host:port
+	string uri;
+	//! Set for a Kerberos-secured metastore (hive.metastore.sasl.enabled)
+	shared_ptr<HMSKerberosCredentials> kerberos;
+};
+
 class HMSClient {
 public:
-	HMSClient(const string &host, int port);
+	HMSClient(const string &host, int port, shared_ptr<HMSKerberosCredentials> kerberos = nullptr);
 	~HMSClient();
 
 	void Open();
@@ -61,9 +73,13 @@ public:
 	bool DropTable(const string &db_name, const string &table_name, bool delete_data);
 
 private:
+	//! What a Thrift error means, with a hint when a metastore that wants Kerberos dropped an unauthenticated client
+	string Explain(const apache::thrift::TException &tx) const;
+
 	string host;
 	int port;
 	bool connected;
+	shared_ptr<HMSKerberosCredentials> kerberos;
 
 	std::shared_ptr<apache::thrift::transport::TSocket> socket;
 	std::shared_ptr<apache::thrift::transport::TTransport> transport;

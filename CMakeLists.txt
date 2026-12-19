@@ -17,6 +17,9 @@ build_loadable_extension(${TARGET_NAME} " " ${ALL_OBJECT_FILES})
 # src/thrift/CMakeLists.txt
 target_link_libraries(${EXTENSION_NAME} thrift::thrift)
 target_link_libraries(${LOADABLE_EXTENSION_NAME} thrift::thrift)
+# Kerberos loads the system GSSAPI library at runtime (dlopen)
+target_link_libraries(${EXTENSION_NAME} ${CMAKE_DL_LIBS})
+target_link_libraries(${LOADABLE_EXTENSION_NAME} ${CMAKE_DL_LIBS})
 
 install(
   TARGETS ${EXTENSION_NAME}

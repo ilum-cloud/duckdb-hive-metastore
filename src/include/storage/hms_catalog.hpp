@@ -46,7 +46,7 @@ public:
 
 	string internal_name;
 	AccessMode access_mode;
-	string endpoint;
+	HMSEndpoint endpoint;
 	string warehouse_location;
 
 	string catalog_name;

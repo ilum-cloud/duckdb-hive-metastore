@@ -62,3 +62,19 @@ AWS_ACCESS_KEY_ID=minioadmin AWS_SECRET_ACCESS_KEY=minioadmin AWS_REGION=us-east
   AWS_VIRTUAL_HOSTED_STYLE_REQUEST=false HMS_HUDI_TEST_AVAILABLE=1 \
   ./build/release/test/unittest 'test/sql/hudi/*'
 ```
+
+## Optional Kerberos test
+
+`test/sql/kerberos/kerberos_live.test` reaches a Kerberos-secured metastore (`hive.metastore.sasl.enabled`), which the
+Docker environment does not provide. Point it at a real cluster with a principal that may create tables in one
+database; the test only writes metastore entries and drops them again.
+
+```sh
+KRB5_CONFIG=/path/to/krb5.conf \
+  HMS_KERBEROS_URI=thrift://metastore.example.com:9083 \
+  HMS_KERBEROS_PRINCIPAL=tester@EXAMPLE.COM \
+  HMS_KERBEROS_KEYTAB=/path/to/tester.keytab \
+  HMS_KERBEROS_DATABASE=duckdb_krb_test \
+  HMS_KERBEROS_LOCATION=hdfs://nameservice/tmp/duckdb_krb_test \
+  ./build/release/test/unittest 'test/sql/kerberos/*'
+```
