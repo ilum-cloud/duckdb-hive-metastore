@@ -389,7 +389,8 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 	auto &system_schema = system_catalog.GetSchema(data, DEFAULT_SCHEMA);
 
 	if (!table_data) {
-		throw InternalException("HMSTableEntry::GetScanFunction called with null table_data for table '%s'", name);
+		throw InternalException("HMSTableEntry::GetScanFunction called with null table_data for table '%s'",
+		                        name.GetIdentifierName());
 	}
 
 	// Detect table format
@@ -554,12 +555,12 @@ TableFunction HMSTableEntry::GetScanFunction(ClientContext &context, unique_ptr<
 		    "Hudi schema changed while binding Hive Metastore table '%s'. Run CALL hms_clear_cache(); then retry.";
 		auto &columns = GetColumns();
 		if (names.size() != columns.LogicalColumnCount() || return_types.size() != names.size()) {
-			throw BinderException(schema_changed, name);
+			throw BinderException(schema_changed, name.GetIdentifierName());
 		}
 		for (idx_t i = 0; i < names.size(); i++) {
 			auto &column = columns.GetColumn(LogicalIndex(i));
 			if (names[i] != column.Name() || return_types[i] != column.Type()) {
-				throw BinderException(schema_changed, name);
+				throw BinderException(schema_changed, name.GetIdentifierName());
 			}
 		}
 	}

@@ -75,7 +75,7 @@ optional_ptr<SchemaCatalogEntry> HMSCatalog::LookupSchema(CatalogTransaction tra
 			throw InvalidInputException(
 			    "Default schema for catalog '%s' not found. This means auto-detection of default schema failed. Please "
 			    "specify a DEFAULT_SCHEMA on ATTACH: `ATTACH '..' (TYPE hive_metastore, DEFAULT_SCHEMA 'my_schema')`",
-			    GetName());
+			    GetName().GetIdentifierName());
 		}
 		return GetSchema(transaction, Identifier(default_schema), if_not_found);
 	}
@@ -234,19 +234,19 @@ static PhysicalOperator &PlanHMSWrite(ClientContext &context, PhysicalPlanGenera
                                       PhysicalOperator &child_plan, const vector<LogicalType> &output_types,
                                       idx_t estimated_cardinality) {
 	if (!hms_table.table_data) {
-		throw InternalException("HMS table '%s' has no metadata", hms_table.name);
+		throw InternalException("HMS table '%s' has no metadata", hms_table.name.GetIdentifierName());
 	}
 	if (!hms_table.table_data->partition_keys.empty()) {
 		throw NotImplementedException(
 		    "INSERT into partitioned HMS tables is not yet supported (table '%s'). Drop partition keys or use a "
 		    "non-partitioned table.",
-		    hms_table.name);
+		    hms_table.name.GetIdentifierName());
 	}
 	// Refuse writes when the HMS-stored location is empty: `JoinDirAndFile("", "data_<uuid>.…")`
 	// would yield a relative filename and INSERT would silently write to the DuckDB process cwd.
 	if (hms_table.table_data->storage_location.empty()) {
 		throw IOException("HMS table '%s' has no storage_location set in the metastore; refusing to write",
-		                  hms_table.name);
+		                  hms_table.name.GetIdentifierName());
 	}
 
 	auto format_result = hms::FormatDetector::Detect(*hms_table.table_data);
@@ -259,7 +259,8 @@ static PhysicalOperator &PlanHMSWrite(ClientContext &context, PhysicalPlanGenera
 		throw NotImplementedException(
 		    "INSERT is not yet supported for the storage format of HMS table '%s' (input_format=%s, serde=%s). Only "
 		    "non-partitioned Parquet and CSV are currently writable.",
-		    hms_table.name, hms_table.table_data->input_format, hms_table.table_data->serialization_lib);
+		    hms_table.name.GetIdentifierName(), hms_table.table_data->input_format,
+		    hms_table.table_data->serialization_lib);
 	}
 
 	// Look up the COPY function in the system catalog. THROW_EXCEPTION here makes the error
@@ -389,7 +390,8 @@ PhysicalOperator &HMSCatalog::PlanCreateTableAs(ClientContext &context, Physical
 	auto transaction = GetCatalogTransaction(context);
 	auto created_entry = CreateTable(transaction, op.schema, *op.info);
 	if (!created_entry) {
-		throw IOException("CREATE TABLE AS: failed to register table '%s' in the Hive Metastore", base.GetTableName());
+		throw IOException("CREATE TABLE AS: failed to register table '%s' in the Hive Metastore",
+		                  base.GetTableName().GetIdentifierName());
 	}
 	auto &hms_table = created_entry->Cast<HMSTableEntry>();
 	return PlanHMSWrite(context, planner, hms_table, plan, op.types, op.estimated_cardinality);
