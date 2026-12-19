@@ -4,31 +4,27 @@
 namespace duckdb {
 namespace hms {
 
-bool FormatDetector::CheckFormatFromParameters(const HMSAPITable &table_data, bool &is_delta, bool &is_iceberg) {
-	// Reset flags
-	is_delta = false;
-	is_iceberg = false;
-
-	// Check spark.sql.sources.provider = delta
-	auto provider_it = table_data.parameters.find(spark_param::PROVIDER);
-	if (provider_it != table_data.parameters.end() && StringUtil::CIEquals(provider_it->second, format::DELTA)) {
-		is_delta = true;
-		return true;
-	}
-
-	// Check table_type parameter
-	auto table_type_it = table_data.parameters.find(table_type::TABLE_TYPE);
-	if (table_type_it != table_data.parameters.end()) {
-		if (StringUtil::CIEquals(table_type_it->second, table_type::ICEBERG)) {
-			is_iceberg = true;
-			return true;
-		} else if (StringUtil::CIEquals(table_type_it->second, table_type::DELTA)) {
-			is_delta = true;
-			return true;
+TableFormat FormatDetector::CheckFormatFromParameters(const HMSAPITable &table_data) {
+	auto provider = table_data.parameters.find(spark_param::PROVIDER);
+	if (provider != table_data.parameters.end()) {
+		if (StringUtil::CIEquals(provider->second, format::DELTA)) {
+			return TableFormat::DELTA;
+		}
+		if (StringUtil::CIEquals(provider->second, format::HUDI)) {
+			return TableFormat::HUDI;
 		}
 	}
 
-	return false;
+	auto table_type_it = table_data.parameters.find(table_type::TABLE_TYPE);
+	if (table_type_it != table_data.parameters.end()) {
+		if (StringUtil::CIEquals(table_type_it->second, table_type::ICEBERG)) {
+			return TableFormat::ICEBERG;
+		}
+		if (StringUtil::CIEquals(table_type_it->second, table_type::DELTA)) {
+			return TableFormat::DELTA;
+		}
+	}
+	return TableFormat::UNKNOWN;
 }
 
 TableFormat FormatDetector::CheckFormatFromStorageDescriptor(const HMSAPITable &table_data) {
@@ -39,6 +35,10 @@ TableFormat FormatDetector::CheckFormatFromStorageDescriptor(const HMSAPITable &
 	if (StringUtil::Contains(table_data.input_format, "DELTA") ||
 	    StringUtil::Contains(table_data.serialization_lib, storage_format::DELTA_SERDE)) {
 		return TableFormat::DELTA;
+	}
+	if (table_data.input_format == storage_format::HUDI_PARQUET_INPUT ||
+	    table_data.input_format == storage_format::HUDI_REALTIME_INPUT) {
+		return TableFormat::HUDI;
 	}
 	if (StringUtil::Contains(table_data.input_format, storage_format::PARQUET_INPUT) ||
 	    StringUtil::Contains(table_data.serialization_lib, storage_format::PARQUET_SERDE)) {
@@ -57,20 +57,8 @@ TableFormat FormatDetector::CheckFormatFromStorageDescriptor(const HMSAPITable &
 }
 
 FormatDetectionResult FormatDetector::Detect(const HMSAPITable &table_data) {
-	bool is_delta = false;
-	bool is_iceberg = false;
-
-	// First check parameters for delta/iceberg
-	CheckFormatFromParameters(table_data, is_delta, is_iceberg);
-
-	// If not found in parameters (or not delta/iceberg), check storage descriptor
-	TableFormat format = TableFormat::UNKNOWN;
-	if (is_delta) {
-		format = TableFormat::DELTA;
-	} else if (is_iceberg) {
-		format = TableFormat::ICEBERG;
-	} else {
-		// Only check storage descriptor if we didn't find delta/iceberg in parameters
+	auto format = CheckFormatFromParameters(table_data);
+	if (format == TableFormat::UNKNOWN) {
 		format = CheckFormatFromStorageDescriptor(table_data);
 	}
 
@@ -84,6 +72,8 @@ const char *FormatDetector::GetScanFunctionName(TableFormat format) {
 		return scan_function::DELTA_SCAN;
 	case TableFormat::ICEBERG:
 		return scan_function::ICEBERG_SCAN;
+	case TableFormat::HUDI:
+		return scan_function::READ_HUDI;
 	case TableFormat::PARQUET:
 		return scan_function::PARQUET_SCAN;
 	case TableFormat::AVRO:
@@ -105,6 +95,8 @@ const char *FormatDetector::GetExtensionName(TableFormat format) {
 		return format::DELTA;
 	case TableFormat::ICEBERG:
 		return format::ICEBERG;
+	case TableFormat::HUDI:
+		return format::HUDI;
 	default:
 		return nullptr;
 	}

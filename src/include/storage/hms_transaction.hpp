@@ -19,6 +19,11 @@ class HMSCatalogSet;
 class HMSSchemaEntry;
 class HMSTableEntry;
 
+struct HMSHudiWriteBinding {
+	string snapshot;
+	vector<string> protected_columns;
+};
+
 enum class HMSTransactionState { TRANSACTION_NOT_YET_STARTED, TRANSACTION_STARTED, TRANSACTION_FINISHED };
 
 class HMSTransaction : public Transaction {
@@ -49,6 +54,8 @@ public:
 	//! Records an entry created (or dropped, if nullptr) by this transaction
 	void OverrideEntry(const HMSCatalogSet &set, const string &name, optional_ptr<CatalogEntry> entry);
 	void ClearSnapshot();
+	void RecordHudiWriteBinding(const HMSTableEntry &table, HMSHudiWriteBinding binding);
+	HMSHudiWriteBinding GetHudiWriteBinding(const HMSTableEntry &table);
 
 private:
 	struct SetSnapshot {
@@ -62,6 +69,7 @@ private:
 	AccessMode access_mode;
 	mutex snapshot_lock;
 	unordered_map<const HMSCatalogSet *, SetSnapshot> snapshots;
+	unordered_map<const HMSTableEntry *, HMSHudiWriteBinding> hudi_write_bindings;
 };
 
 } // namespace duckdb
